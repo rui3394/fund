@@ -4,7 +4,7 @@
 静态交互看板生成器（零外部 CDN 依赖，毫秒级加载）
 读取 data/*.csv，计算「1 主灯 + 2 副灯 + 波动减速阀」实时信号与 13 年全收益因果回测，
 生成：
-  - public/index.html   : 手机/桌面自适应单文件看板（内嵌原生 HTML5 Canvas 交互图表 + localStorage 隐私仓位计算器）
+  - public/index.html   : 手机/桌面自适应单文件看板（内嵌原生 HTML5 Canvas 交互图表，零外部依赖）
   - public/signals.json : 结构化最新信号快照（便于扩展飞书/微信推送）
 """
 import json
@@ -226,25 +226,32 @@ def evaluate_main_light(b1250: float, rp: float, mb60: float) -> dict:
 
 
 def evaluate_dividend_light(b60: float, b250: float, rp: float) -> dict:
-    if b250 > 15.0 or b60 > 10.0:
+    if b250 > 15.0:
         return {
             "code": "RED",
             "tone": "red",
-            "badge": "🔴 过热减仓区",
-            "headline": "红利低波全收益已显著偏离年线/季线过热区（历史 B250 > +15% 次年胜率骤降至 46.7%），建议分批减仓 30%~50% 转入短债落袋，保留收息底仓。",
+            "badge": "🔴 极端过热重减",
+            "headline": "红利低波全收益已进入极端过热区（B250 > +15%，历史 P92+，近 7 年 6 个月均值 -6.2%、胜率仅 5.9%），建议累计减仓 30%~50% 转短债落袋，保留底仓收息。",
+        }
+    if b250 > 10.0:
+        return {
+            "code": "YELLOW",
+            "tone": "yellow",
+            "badge": "🟡 偏热警戒轻减",
+            "headline": "红利低波全收益进入偏热区间（B250 > +10%，近 7 年 6 个月胜率已跌破 50%），切忌追高，可酌情先小幅落袋 20%~25% 锁利转短债。",
         }
     if b60 < -3.0 or b250 < -3.0 or rp > 0.34:
         return {
             "code": "GREEN",
             "tone": "green",
             "badge": "🟢 打折加仓区",
-            "headline": "红利低波全收益回踩均线下方打折区间（历史次年正收益胜率 78%~86%），可逢低分批补仓收息底仓。",
+            "headline": "红利低波全收益回踩均线下方打折区（历史 B250 < -3% 次年正收益胜率高达 99.7%），可逢低分批补仓收息底仓。",
         }
     return {
         "code": "GREY",
         "tone": "grey",
         "badge": "⚪ 安心长持收租",
-        "headline": "红利低波全收益处于温和健康区间，安心长持吃 ~5% 股息，不做无谓短线波段（基于全收益指数，免疫夏季除息假跌）。",
+        "headline": "红利低波全收益处于温和健康区间（B250 介于 -3% ~ +10%），安心长持吃 ~5% 股息，不做无谓短线波段（基于全收益指数，免疫夏季除息假跌）。",
     }
 
 
@@ -629,60 +636,6 @@ body {
 .mini-stat .k { font-size: 11px; color: var(--text-3); }
 .mini-stat .v { font-size: 15px; font-weight: 800; margin-top: 2px; }
 
-/* Calculator & 12-week Checklist */
-.privacy-tag {
-  font-size: 11.5px; color: var(--green); background: var(--green-soft);
-  padding: 3px 10px; border-radius: 999px; font-weight: 600;
-}
-.calc-grid { display: grid; grid-template-columns: 1.05fr 1.25fr; gap: 18px; align-items: start; }
-.field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; align-items: end; }
-.field label { display: block; font-size: 12px; color: var(--text-3); margin-bottom: 5px; font-weight: 600; }
-.field input[type="number"] {
-  width: 100%; padding: 9px 11px; border-radius: 10px; font-size: 15px; font-weight: 700;
-  border: 1px solid var(--border); background: var(--surface-soft); color: var(--text);
-  outline: none;
-}
-.field input[type="number"]:focus { border-color: var(--blue); }
-.range-row { margin-bottom: 12px; }
-.range-head { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-2); margin-bottom: 4px; font-weight: 600; }
-input[type="range"] { width: 100%; accent-color: var(--blue); cursor: pointer; }
-
-.calc-result {
-  background: var(--surface-soft); border: 1px solid var(--border);
-  border-radius: 12px; padding: 14px;
-}
-.calc-action-title { font-size: 12px; color: var(--text-3); margin-bottom: 6px; }
-.calc-big { font-size: 24px; font-weight: 800; color: var(--blue); margin-bottom: 6px; }
-.calc-split { font-size: 13px; color: var(--text-2); display: flex; flex-wrap: wrap; gap: 10px; }
-.calc-split span {
-  background: var(--surface); border: 1px solid var(--border);
-  border-radius: 8px; padding: 4px 10px; font-weight: 600;
-}
-
-.checklist-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  margin-bottom: 8px; font-size: 13px; font-weight: 700;
-}
-.progress-bar { height: 7px; border-radius: 999px; background: var(--border); overflow: hidden; margin-bottom: 10px; }
-.progress-fill { height: 100%; background: linear-gradient(90deg, #059669, #2563eb); transition: width .2s; }
-.week-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
-.week-btn {
-  cursor: pointer; text-align: left; padding: 8px 9px; border-radius: 10px;
-  border: 1px solid var(--border); background: var(--surface-soft); color: var(--text-2);
-  font-size: 12px; transition: all .15s;
-}
-.week-btn:hover { border-color: var(--blue); }
-.week-btn.done {
-  background: var(--green-soft); border-color: rgba(5,150,105,0.45); color: var(--green);
-}
-.week-btn .w-title { font-weight: 700; display: flex; justify-content: space-between; }
-.week-btn .w-date { font-size: 10.5px; color: var(--text-3); margin-top: 2px; min-height: 14px; }
-.btn-link {
-  background: none; border: none; color: var(--text-3); font-size: 12px;
-  cursor: pointer; text-decoration: underline; padding: 0; white-space: nowrap; flex-shrink: 0;
-}
-.btn-link:hover { color: var(--red); }
-
 /* Chart controls & Canvas */
 .seg-group { display: inline-flex; background: var(--surface-soft); border: 1px solid var(--border); border-radius: 10px; padding: 3px; gap: 2px; flex-wrap: wrap; }
 .seg-btn {
@@ -739,9 +692,8 @@ footer a { color: var(--blue); text-decoration: none; }
 @media (max-width: 900px) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kpi-grid .kpi:last-child { grid-column: span 2; }
-  .grid-2, .calc-grid, .rule-list { grid-template-columns: 1fr; }
+  .grid-2, .rule-list { grid-template-columns: 1fr; }
   .mini-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .week-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .chart-box { height: 270px; }
   .chart-box.tall { height: 290px; }
 }
@@ -804,7 +756,7 @@ footer a { color: var(--blue); text-decoration: none; }
   <section class="grid-2">
     <div class="card">
       <div class="card-title-row">
-        <h2 class="card-title">副灯一 · 红利底仓三色灯</h2>
+        <h2 class="card-title">副灯一 · 红利底仓灯（两档止盈）</h2>
         <span class="pill pill-sm" id="div-pill">--</span>
       </div>
       <div class="card-subtitle">锚定中证红利低波全收益（H20269），免疫夏季除息假跌</div>
@@ -823,50 +775,7 @@ footer a { color: var(--blue); text-decoration: none; }
     </div>
   </section>
 
-  <!-- 3. 隐私安全：纯浏览器本地仓位计算器 & 12周打卡 -->
-  <section class="card">
-    <div class="card-title-row">
-      <h2 class="card-title">🧮 我的双创分批计算器 & 12 周执行打卡</h2>
-      <span class="privacy-tag">🔒 仅存于当前浏览器 localStorage，零上传</span>
-    </div>
-    <div class="calc-grid">
-      <div>
-        <div class="field-row">
-          <div class="field">
-            <label for="inp-budget">本轮双创狙击总预算（元）</label>
-            <input id="inp-budget" type="number" min="1000" step="1000" value="100000" />
-          </div>
-          <div class="field">
-            <label for="inp-weeks">计划分批周数（默认 12 周）</label>
-            <input id="inp-weeks" type="number" min="4" max="24" step="1" value="12" />
-          </div>
-        </div>
-        <div class="range-row">
-          <div class="range-head num">
-            <span>创业板占比：<strong id="lbl-cyb-pct">50%</strong></span>
-            <span>科创50占比：<strong id="lbl-kc-pct">50%</strong></span>
-          </div>
-          <input id="inp-split" type="range" min="0" max="100" step="5" value="50" />
-        </div>
-        <div class="calc-result">
-          <div class="calc-action-title" id="calc-action-title">结合今日主灯信号，本周建议执行：</div>
-          <div class="calc-big num" id="calc-weekly-total">--</div>
-          <div class="calc-split num" id="calc-split-detail"></div>
-        </div>
-      </div>
-
-      <div>
-        <div class="checklist-head">
-          <span id="chk-summary" class="num">本轮已完成 0 / 12 周</span>
-          <button class="btn-link" id="chk-reset" type="button">重置打卡记录</button>
-        </div>
-        <div class="progress-bar"><div class="progress-fill" id="chk-bar" style="width:0%"></div></div>
-        <div class="week-grid" id="week-grid"></div>
-      </div>
-    </div>
-  </section>
-
-  <!-- 4. 图表一：主灯核心信号历史走势 -->
+  <!-- 3. 图表一：主灯核心信号历史走势 -->
   <section class="card">
     <div class="card-title-row">
       <div>
@@ -898,7 +807,7 @@ footer a { color: var(--blue); text-decoration: none; }
     <div class="card-title-row">
       <div>
         <h2 class="card-title">🛡️ 红利低波全收益（H20269）买点与过热雷达</h2>
-        <div class="card-subtitle">绿色线 -3% 以下为高胜率打折区；红色线 +15% 以上为历史过热减仓区</div>
+        <div class="card-subtitle">绿线 -3% 下方为打折买点；黄线 +10% 进入偏热轻减区（先减 20%~25%）；红线 +15% 为极端过热重减区（累计减至 50%）</div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <div class="seg-group" id="c2-metric">
@@ -999,12 +908,13 @@ footer a { color: var(--blue); text-decoration: none; }
           </ul>
         </div>
         <div class="rule-box">
-          <h4>2. 副灯一 · 红利底仓三色灯（H20269）</h4>
+          <h4>2. 副灯一 · 红利底仓两档止盈灯（H20269）</h4>
           <ul>
             <li>使用<strong>全收益指数 H20269</strong> 判定，彻底消除 5–7 月分红除息带来的“假跌破均线”噪音。</li>
-            <li><strong>绿灯打折</strong>：B60 &lt; -3% 或 B250 &lt; -3% 或 R_p &gt; 0.34 → 逢低补仓收息底仓。</li>
-            <li><strong>灰灯收租</strong>：温和区间内躺平拿 ~5% 股息，不做无谓短线波段。</li>
-            <li><strong>红灯减仓</strong>：B250 &gt; +15% 或 B60 &gt; +10% → 分批减仓 30%~50% 转短债落袋。</li>
+            <li><strong>🟢 绿灯打折</strong>：B60 &lt; -3% 或 B250 &lt; -3% 或 R_p &gt; 0.34 → 逢低补仓收息底仓。</li>
+            <li><strong>⚪ 灰灯收租</strong>：B250 ∈ [-3%, +10%] → 躺平拿 ~5% 股息，不做无谓短线波段。</li>
+            <li><strong>🟡 黄灯轻减</strong>：B250 &gt; +10% → 偏热切忌追高，可先小幅落袋 20%~25% 转短债。</li>
+            <li><strong>🔴 红灯重减</strong>：B250 &gt; +15% → 极端过热区，累计减仓至 50% 落袋，保留底仓吃息。</li>
           </ul>
         </div>
         <div class="rule-box">
@@ -1035,7 +945,6 @@ const APP_DATA = __APP_DATA_JSON__;
 
   const fmtSign = (v, d = 2, suf = '%') => (v == null ? '--' : (v > 0 ? '+' : '') + v.toFixed(d) + suf);
   const clsChg = (v) => (v == null ? '' : v > 0 ? 'up' : v < 0 ? 'dn' : '');
-  const fmtMoney = (v) => '¥' + Math.round(v).toLocaleString('zh-CN');
 
   // Theme management
   const rootEl = document.documentElement;
@@ -1125,8 +1034,8 @@ const APP_DATA = __APP_DATA_JSON__;
   document.getElementById('div-desc').textContent = dl.headline;
   document.getElementById('div-stats').innerHTML = [
     ['H20269 全收益', dl.hldb_tr.toFixed(2), clsChg(dl.hldb_tr_chg)],
-    ['季线乖离 B60', fmtSign(dl.b60), dl.b60 < -3 ? 'dn' : dl.b60 > 10 ? 'up' : ''],
-    ['年线乖离 B250', fmtSign(dl.b250), dl.b250 < -3 ? 'dn' : dl.b250 > 15 ? 'up' : ''],
+    ['季线乖离 B60', fmtSign(dl.b60), dl.b60 < -3 ? 'dn' : ''],
+    ['年线乖离 B250', fmtSign(dl.b250), dl.b250 < -3 ? 'dn' : dl.b250 > 10 ? 'up' : ''],
     ['近1年全收益', fmtSign(dl.ret_1y), clsChg(dl.ret_1y)],
   ].map(([k, v, c]) => `<div class="mini-stat"><div class="k">${k}</div><div class="v ${c}">${v}</div></div>`).join('');
 
@@ -1143,116 +1052,6 @@ const APP_DATA = __APP_DATA_JSON__;
     ['近1年涨幅', fmtSign(nl.ret_1y), clsChg(nl.ret_1y)],
   ].map(([k, v, c]) => `<div class="mini-stat"><div class="k">${k}</div><div class="v ${c}">${v}</div></div>`).join('');
 
-  // 3. Privacy-safe localStorage Calculator & Checklist
-  const STORE_KEY = 'fund_signal_dca_v1';
-  let store = { budget: 100000, weeks: 12, cybPct: 50, checks: {} };
-  try {
-    const raw = localStorage.getItem(STORE_KEY);
-    if (raw) store = Object.assign(store, JSON.parse(raw));
-  } catch (e) {}
-
-  const inpBudget = document.getElementById('inp-budget');
-  const inpWeeks = document.getElementById('inp-weeks');
-  const inpSplit = document.getElementById('inp-split');
-  inpBudget.value = store.budget;
-  inpWeeks.value = store.weeks;
-  inpSplit.value = store.cybPct;
-
-  function saveStore() {
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch (e) {}
-  }
-
-  function renderCalc() {
-    const budget = Math.max(1000, Number(inpBudget.value) || 100000);
-    const weeks = Math.max(4, Math.min(24, Math.round(Number(inpWeeks.value) || 12)));
-    const cybPct = Number(inpSplit.value);
-    const kcPct = 100 - cybPct;
-    store.budget = budget; store.weeks = weeks; store.cybPct = cybPct;
-    saveStore();
-
-    document.getElementById('lbl-cyb-pct').textContent = cybPct + '%';
-    document.getElementById('lbl-kc-pct').textContent = kcPct + '%';
-
-    const baseWeekly = budget / weeks;
-    const mult = ml.multiplier;
-    const actTitle = document.getElementById('calc-action-title');
-    const bigEl = document.getElementById('calc-weekly-total');
-    const splitEl = document.getElementById('calc-split-detail');
-
-    if (mult > 0) {
-      const amt = baseWeekly * mult;
-      const cybAmt = amt * (cybPct / 100);
-      const kcAmt = amt * (kcPct / 100);
-      actTitle.textContent = mult === 2
-        ? `今日主灯【深绿灯加速 2×】，本周建议分批买入（${mult}/${weeks} 份）：`
-        : `今日主灯【绿灯常态 1×】，本周建议分批买入（1/${weeks} 份）：`;
-      bigEl.style.color = 'var(--green)';
-      bigEl.textContent = fmtMoney(amt) + ' / 周';
-      splitEl.innerHTML = `
-        <span>创业板：${fmtMoney(cybAmt)}</span>
-        <span>科创50：${fmtMoney(kcAmt)}</span>
-        <span>单份基准：${fmtMoney(baseWeekly)}</span>
-      `;
-    } else if (mult === 0) {
-      actTitle.textContent = '今日主灯【灰灯观望/暂停】，本周建议执行：';
-      bigEl.style.color = 'var(--grey)';
-      bigEl.textContent = '¥0（暂停加仓，安心躺短债）';
-      splitEl.innerHTML = `<span>已建双创份额：继续持有</span><span>基准单份参考：${fmtMoney(baseWeekly)}</span>`;
-    } else {
-      actTitle.textContent = `今日主灯【红灯止盈】，本周建议分批卖出（1/${weeks} 份）：`;
-      bigEl.style.color = 'var(--red)';
-      bigEl.textContent = `卖出 1/${weeks} 已有双创份额 → 买回短债`;
-      splitEl.innerHTML = `<span>按当前双创总市值 ÷ ${weeks} 份等额卖出</span>`;
-    }
-
-    // Checklist
-    const grid = document.getElementById('week-grid');
-    let doneCnt = 0;
-    const html = [];
-    for (let i = 1; i <= weeks; i++) {
-      const k = 'w' + i;
-      const dt = store.checks[k];
-      if (dt) doneCnt++;
-      html.push(`
-        <button type="button" class="week-btn ${dt ? 'done' : ''}" data-wk="${k}">
-          <div class="w-title"><span>第 ${i} 周</span><span>${dt ? '✓' : '○'}</span></div>
-          <div class="w-date num">${dt || '未执行'}</div>
-        </button>
-      `);
-    }
-    grid.innerHTML = html.join('');
-    const pct = (doneCnt / weeks) * 100;
-    const invested = Math.min(budget, doneCnt * baseWeekly);
-    const remain = Math.max(0, budget - invested);
-    document.getElementById('chk-summary').textContent =
-      `已完成 ${doneCnt} / ${weeks} 周（估算已投 ${fmtMoney(invested)} · 余款躺短债 ${fmtMoney(remain)}）`;
-    document.getElementById('chk-bar').style.width = pct.toFixed(1) + '%';
-
-    grid.querySelectorAll('.week-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const wk = btn.getAttribute('data-wk');
-        if (store.checks[wk]) {
-          delete store.checks[wk];
-        } else {
-          const d = new Date();
-          store.checks[wk] = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-        }
-        saveStore();
-        renderCalc();
-      });
-    });
-  }
-
-  inpBudget.addEventListener('input', renderCalc);
-  inpWeeks.addEventListener('input', renderCalc);
-  inpSplit.addEventListener('input', renderCalc);
-  document.getElementById('chk-reset').addEventListener('click', () => {
-    store.checks = {};
-    saveStore();
-    renderCalc();
-  });
-  renderCalc();
-
   // ── Pure HTML5 Canvas Interactive Line Chart Engine ────────────────────────
   function getThemeColors() {
     const dark = rootEl.getAttribute('data-theme') === 'dark';
@@ -1263,7 +1062,8 @@ const APP_DATA = __APP_DATA_JSON__;
       cross: dark ? 'rgba(148,163,184,0.45)' : 'rgba(71,85,105,0.40)',
       greenZone: dark ? 'rgba(16,185,129,0.12)' : 'rgba(5,150,105,0.09)',
       deepGreenZone: dark ? 'rgba(16,185,129,0.20)' : 'rgba(4,120,87,0.15)',
-      redZone: dark ? 'rgba(248,113,113,0.13)' : 'rgba(220,38,38,0.09)',
+      amberZone: dark ? 'rgba(251,191,36,0.12)' : 'rgba(217,119,6,0.09)',
+      redZone: dark ? 'rgba(248,113,113,0.14)' : 'rgba(220,38,38,0.10)',
     };
   }
 
@@ -1578,10 +1378,12 @@ const APP_DATA = __APP_DATA_JSON__;
         includeValues: [-8, 18],
         bands: [
           { from: '-inf', to: -3, color: tc.greenZone },
+          { from: 10, to: 15, color: tc.amberZone },
           { from: 15, to: '+inf', color: tc.redZone },
         ],
         refLines: [
-          { val: 15, color: '#dc2626', label: '过热减仓 +15%' },
+          { val: 15, color: '#dc2626', label: '极端重减 +15%' },
+          { val: 10, color: '#d97706', label: '偏热轻减 +10%' },
           { val: 0, color: '#94a3b8', dash: [2, 3], width: 1 },
           { val: -3, color: '#059669', label: '打折加仓 -3%', below: true },
         ],
@@ -1672,7 +1474,7 @@ const APP_DATA = __APP_DATA_JSON__;
       <td>${r.hldb_tr.toFixed(2)} <span class="${clsChg(r.hldb_chg)}" style="font-size:11.5px">${fmtSign(r.hldb_chg)}</span></td>
       <td><strong>${r.rp.toFixed(4)}</strong></td>
       <td class="${r.b1250 < -20 ? 'dn' : r.b1250 > 30 ? 'up' : ''}"><strong>${fmtSign(r.b1250)}</strong></td>
-      <td class="${r.hldb_b250 < -3 ? 'dn' : r.hldb_b250 > 15 ? 'up' : ''}">${fmtSign(r.hldb_b250)}</td>
+      <td class="${r.hldb_b250 < -3 ? 'dn' : r.hldb_b250 > 10 ? 'up' : ''}">${fmtSign(r.hldb_b250)}</td>
       <td><span class="pill pill-sm tone-${r.tone}">${r.short}</span></td>
     </tr>
   `).join('');
