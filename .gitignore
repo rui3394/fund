@@ -1,0 +1,18 @@
+# ── 个人隐私文件（严禁提交到公开仓库）────────────────────────
+me.jpg
+me.png
+知乎回答.jpg
+*个人专属*
+个人专属投资执行方案*.md
+
+# ── Python / 编辑器 / 系统临时文件 ──────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.env
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
