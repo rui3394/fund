@@ -23,6 +23,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      should_deploy: ${{ steps.check_changes.outputs.should_deploy }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -43,10 +45,26 @@ jobs:
           CSINDEX_PROXY_URL: ${{ secrets.CSINDEX_PROXY_URL }}
         run: python -u scripts/fetch_data.py --allow-partial
 
+      - name: Check if new market data arrived
+        id: check_changes
+        run: |
+          if [ -n "$(git status --porcelain data/)" ]; then
+            echo "Detected updated market data in data/."
+            echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" != "schedule" ]; then
+            echo "Non-scheduled run (${{ github.event_name }}): proceeding with rebuild & deploy."
+            echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No new trading-day data on scheduled run. Skipping build, commit, and deploy."
+            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build static interactive dashboard
+        if: steps.check_changes.outputs.should_deploy == 'true'
         run: python -u scripts/build_dashboard.py
 
       - name: Commit updated data & dashboard
+        if: steps.check_changes.outputs.should_deploy == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -61,11 +79,13 @@ jobs:
           fi
 
       - name: Setup GitHub Pages
+        if: steps.check_changes.outputs.should_deploy == 'true'
         uses: actions/configure-pages@v5
         with:
           enablement: true
 
       - name: Upload Pages artifact
+        if: steps.check_changes.outputs.should_deploy == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: public
@@ -76,6 +96,7 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     needs: build
+    if: needs.build.outputs.should_deploy == 'true'
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
