@@ -231,14 +231,14 @@ def evaluate_dividend_light(b60: float, b250: float, rp: float) -> dict:
             "code": "RED",
             "tone": "red",
             "badge": "🔴 极端过热重减",
-            "headline": "红利低波全收益已进入极端过热区（B250 > +15%，历史 P92+，近 7 年 6 个月均值 -6.2%、胜率仅 5.9%），建议累计减仓 30%~50% 转短债落袋，保留底仓收息。",
+            "headline": "红利低波全收益已进入极端过热区（B250 > +15%，历史 P92+，近 7 年 6 个月均值 -6.2%、胜率仅 5.9%），建议累计减仓 50%~70% 转短债落袋，保留 30%~50% 底仓防踏空。",
         }
     if b250 > 10.0:
         return {
             "code": "YELLOW",
             "tone": "yellow",
             "badge": "🟡 偏热警戒轻减",
-            "headline": "红利低波全收益进入偏热区间（B250 > +10%，近 7 年 6 个月胜率已跌破 50%），切忌追高，可酌情先小幅落袋 20%~25% 锁利转短债。",
+            "headline": "红利低波全收益进入偏热区间（B250 > +10%，近 7 年 6 个月胜率已跌破 50%），切忌追高，可先分 2 周落袋 25%~30% 转短债吃息。",
         }
     if b60 < -3.0 or b250 < -3.0 or rp > 0.34:
         return {
@@ -894,36 +894,41 @@ footer a { color: var(--blue); text-decoration: none; }
   <section class="card">
     <details class="rules">
       <summary>
-        <span>📖 极简操作规则速查（防过拟合宽阈值版）</span>
+        <span>📖 极简操作规则速查（仓位上限 &amp; 买卖比例）</span>
         <span style="font-size:12px;color:var(--text-3);font-weight:500;white-space:nowrap;flex-shrink:0">点击展开 / 收起</span>
       </summary>
+      <div class="rule-box" style="margin-bottom:12px">
+        <strong>参考总仓位骨架（年化 10%+ 稳健目标）</strong>：红利低波 <strong>30%~35%</strong>（现金流底薪） + 双创狙击 <strong>30%~35%</strong>（创板/科创各半，无信号时 100% 躺短债） + 纳指100 <strong>15%~20%</strong>（跨市场成长） + 永久短债安全垫 <strong>15%~20%</strong>（每年底全局再平衡一次）。
+      </div>
       <div class="rule-list">
         <div class="rule-box">
-          <h4>1. 主灯 · 双创空仓狙击红绿灯（纯去漂移对称版）</h4>
+          <h4>1. 主灯 · 双创空仓狙击（满仓上限 30%~35%）</h4>
           <ul>
-            <li><strong>深绿灯</strong>：去漂移 B1250 &lt; -40% 或 创业板月线MA60乖离 &lt; -20% → 周定投翻倍（2/12 份）。</li>
-            <li><strong>绿灯</strong>：去漂移 B1250 &lt; -30%（历史约前 27% 便宜区，1 年胜率 ~80%）→ 每周定投 1/12 份双创，余款躺短债。</li>
-            <li><strong>灰灯</strong>：B1250 ∈ [-30%, +30%] → 按兵不动；若 12 周未建完且 B1250 &gt; 0% 则暂停加仓，已有份额持有等红灯。</li>
-            <li><strong>红灯</strong>：去漂移 B1250 &gt; +30% → 12 周分批清仓双创，全额回归短债/国债空仓吃息。</li>
-            <li><strong>波动减速阀</strong>：创业板 20 日年化波动 &gt; 40% 或科创50 &gt; 45% → 严禁一次性梭哈（R_p 仅作辅助核对）。</li>
+            <li><strong>🟢🟢 深绿加速</strong>：B1250 &lt; -40% 或创业板月线 MA60 &lt; -20% → 周定投翻倍（<strong>2/12 份</strong>，创板/科创各半），打满即止。</li>
+            <li><strong>🟢 绿灯吸纳</strong>：B1250 &lt; -30%（历史约前 27% 便宜区，1 年胜率 ~80%）→ 每周买 <strong>1/12 份</strong>，余款全程躺短债。</li>
+            <li><strong>⚪ 灰灯观望</strong>：B1250 ∈ [-30%, +30%] → 买 0 / 卖 0，已有份额持有；若 12 周未建完且 B1250 &gt; 0% 则暂停加仓。</li>
+            <li><strong>🔴 红灯止盈</strong>：B1250 &gt; +30% → <strong>12 周等额全清至 0%</strong>（每周卖 1/12），全额回归短债/国债空仓吃息。</li>
+            <li><strong>⚠️ 波动减速阀</strong>：创业板 20 日波 &gt; 40% 或科创50 &gt; 45% → 严禁一次性梭哈（R_p 仅作辅助核对）。</li>
           </ul>
         </div>
         <div class="rule-box">
-          <h4>2. 副灯一 · 红利底仓两档止盈灯（H20269）</h4>
+          <h4>2. 副灯一 · 红利低波 H20269（满仓上限 30%~35%）</h4>
           <ul>
-            <li>使用<strong>全收益指数 H20269</strong> 判定，彻底消除 5–7 月分红除息带来的“假跌破均线”噪音。</li>
-            <li><strong>🟢 绿灯打折</strong>：B60 &lt; -3% 或 B250 &lt; -3% 或 R_p &gt; 0.34 → 逢低补仓收息底仓。</li>
-            <li><strong>⚪ 灰灯收租</strong>：B250 ∈ [-3%, +10%] → 躺平拿 ~5% 股息，不做无谓短线波段。</li>
-            <li><strong>🟡 黄灯轻减</strong>：B250 &gt; +10% → 偏热切忌追高，可先小幅落袋 20%~25% 转短债。</li>
-            <li><strong>🔴 红灯重减</strong>：B250 &gt; +15% → 极端过热区，累计减仓至 50% 落袋，保留底仓吃息。</li>
+            <li>采用<strong>全收益指数 H20269</strong>，免疫 5–7 月除息假跌；超涨分档落袋，平时不做无谓短波段。</li>
+            <li><strong>🟢 绿灯打折</strong>：B250 &lt; -3% 或 B60 &lt; -3% → 分 2~4 周补回满仓；若深坑 <strong>B250 &lt; -6%</strong> 可临时借短债多加 5%~10%，反弹回 +5% 吐回短债。</li>
+            <li><strong>⚪ 灰灯收租</strong>：B250 ∈ [-3%, +10%] → 满仓不动吃 ~5% 股息。</li>
+            <li><strong>🟡 黄灯轻减</strong>：B250 &gt; +10% → 分 2 周卖出红利持仓的 <strong>25%~30%</strong> 转短债（保留 70%~75%）。</li>
+            <li><strong>🔴 红灯重减</strong>：B250 &gt; +15% → 再分 2~3 周累计卖掉 <strong>50%~70%</strong>，保留 <strong>30%~50% 底仓</strong>防疯牛踏空。</li>
+            <li><strong>🔄 减仓后阶梯回买</strong>：跌回年线 <strong>B250 &lt; 0%</strong> 先接回卖出量的一半，跌进 <strong>&lt; -3%</strong> 绿灯接回满仓（防干等踏空）。</li>
           </ul>
         </div>
         <div class="rule-box">
-          <h4>3. 副灯二 · 纳指 100 定投温度灯</h4>
+          <h4>3. 副灯二 · 纳指 100（目标上限 15%~20%）</h4>
           <ul>
-            <li><strong>绿灯舒适区</strong>：B60 &lt; 0% 或 B250 &lt; +5% → 回调期坚持定投收集低价筹码。</li>
-            <li><strong>灰灯正常区</strong>：按原有周/月节奏正常定投，不主观猜顶。</li>
-            <li><strong>黄灯偏热区</strong>：B250 &gt; +25% → 底仓继续持有，不额外追高加码。</li>
+            <li><strong>🟢 绿灯舒适区</strong>：B60 &lt; 0% 或 B250 &lt; +5% → 坚持周/月定投收集低价筹码。</li>
+            <li><strong>⚪ 灰灯正常区</strong>：按原节奏稳步定投至目标仓位，不主观猜顶。</li>
+            <li><strong>🟡 黄灯偏热区</strong>：B250 &gt; +25% → <strong>暂停新增定投</strong>，老底仓继续持有不追高。</li>
+            <li><strong>🔄 年度再平衡</strong>：每年底检查一次，若纳指涨超总资产 <strong>25%</strong>，把超出的 5% 止盈挪回短债/红利。</li>
           </ul>
         </div>
       </div>
