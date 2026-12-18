@@ -42,9 +42,11 @@ def _load_existing(csv_path: pathlib.Path) -> pd.DataFrame:
     if not csv_path.exists():
         return pd.DataFrame(columns=["date", "close"])
     df = pd.read_csv(csv_path)
-    df["date"] = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
+    dt_ser = pd.to_datetime(df["date"], errors="coerce")
+    df["date"] = dt_ser.dt.strftime("%Y-%m-%d")
     df["close"] = pd.to_numeric(df["close"], errors="coerce")
-    df = df.dropna(subset=["date", "close"])
+    # 剔除非工作日周末哑行（例如中证接口在 startDate 恰逢周六时返回的占位行）
+    df = df[dt_ser.dt.weekday < 5].dropna(subset=["date", "close"])
     df = df[(df["close"] > 0) & (df["date"] >= "2010-01-04")].drop_duplicates("date").sort_values("date").reset_index(drop=True)
     return df
 
@@ -53,9 +55,10 @@ def _merge_and_validate(old_df: pd.DataFrame, new_df: pd.DataFrame, name: str) -
     if new_df is None or len(new_df) == 0:
         return old_df
     nd = new_df.copy()
-    nd["date"] = pd.to_datetime(nd["date"]).dt.strftime("%Y-%m-%d")
+    dt_ser = pd.to_datetime(nd["date"], errors="coerce")
+    nd["date"] = dt_ser.dt.strftime("%Y-%m-%d")
     nd["close"] = pd.to_numeric(nd["close"], errors="coerce")
-    nd = nd.dropna(subset=["date", "close"])
+    nd = nd[dt_ser.dt.weekday < 5].dropna(subset=["date", "close"])
     nd = nd[nd["close"] > 0]
     # 过滤未来异常日期
     today_str = (datetime.utcnow() + timedelta(hours=8)).strftime("%Y-%m-%d")
@@ -110,7 +113,12 @@ def fetch_csindex(code: str, start_yyyymmdd: str) -> pd.DataFrame:
                                 rows.append({"date": pd.to_datetime(dt).strftime("%Y-%m-%d"), "close": float(cl)})
                         if rows:
                             df = pd.DataFrame(rows).drop_duplicates("date").sort_values("date").reset_index(drop=True)
-                            # 去除中证偶发返回的 2010-01-01 哑基日行（科创50实盘基日为 2019-12-31）
+                            # 去除中证官网在 startDate 恰逢周末/节假日时附带的首行哑占位记录（其收盘价通常等于下一交易日）
+                            dt_col = pd.to_datetime(df["date"])
+                            df = df[dt_col.dt.weekday < 5].reset_index(drop=True)
+                            if len(df) > 2 and df.iloc[0]["close"] == df.iloc[1]["close"]:
+                                df = df.iloc[1:].reset_index(drop=True)
+                            # 科创50实盘基日为 2019-12-31
                             if code == "000688":
                                 df = df[df["date"] >= "2019-12-31"].reset_index(drop=True)
                             else:

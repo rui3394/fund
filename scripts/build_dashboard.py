@@ -103,15 +103,15 @@ def run_backtest(df: pd.DataFrame) -> dict:
         new_w = cur_w
         is_rebal_day = (i % 5 == 0)
 
-        # 红灯止盈：进入 12 周分批卖出回空仓
-        if (np.isfinite(sig_b) and sig_b > 30.0) or sig_rp > 0.34:
+        # 红灯止盈（纯去漂移 B1250 > +30%）：进入 12 周分批卖出回空仓
+        if np.isfinite(sig_b) and sig_b > 30.0:
             state_in_sell = True
             state_in_buy = False
-        elif (np.isfinite(sig_b) and sig_b < -20.0) or sig_rp < 0.21:
+        elif np.isfinite(sig_b) and sig_b < -30.0:
             state_in_buy = True
             state_in_sell = False
-        elif np.isfinite(sig_b) and sig_b > 0.0 and sig_rp > 0.26:
-            # 中途反弹暂停继续加仓（已建仓位继续持有，等待红灯止盈）
+        elif np.isfinite(sig_b) and sig_b > 0.0:
+            # 中途反弹至中枢上方后暂停继续加仓（已建仓位继续持有，等待红灯止盈）
             state_in_buy = False
 
         if is_rebal_day:
@@ -121,7 +121,7 @@ def run_backtest(df: pd.DataFrame) -> dict:
                     new_w = 0.0
                     state_in_sell = False
             elif state_in_buy and cur_w < 1.0:
-                step = 2.0 / 12.0 if ((np.isfinite(sig_b) and sig_b < -30.0) or sig_rp < 0.18 or (np.isfinite(sig_mb) and sig_mb < -20.0)) else 1.0 / 12.0
+                step = 2.0 / 12.0 if ((np.isfinite(sig_b) and sig_b < -40.0) or (np.isfinite(sig_mb) and sig_mb < -20.0)) else 1.0 / 12.0
                 new_w = min(1.0, cur_w + step)
                 if new_w > 1.0 - 1e-4:
                     new_w = 1.0
@@ -174,45 +174,45 @@ def run_backtest(df: pd.DataFrame) -> dict:
 
 
 def evaluate_main_light(b1250: float, rp: float, mb60: float) -> dict:
-    if (b1250 is not None and b1250 > 30.0) or rp > 0.34:
+    if b1250 is not None and b1250 > 30.0:
         return {
             "code": "RED",
             "tone": "red",
             "badge": "🔴 红灯 · 高位止盈回空仓",
             "short": "红灯止盈",
             "multiplier": -1,
-            "headline": "触发高位过热止盈区，启动 12 周分批卖出双创仓位，全额买回短债/国债进入空仓吃息模式。",
-            "reason": f"去漂移 B1250 = {b1250:+.2f}%（> +30%）或价格比值 R_p = {rp:.4f}（> 0.34）",
+            "headline": "去漂移指标触发高位过热止盈区，启动 12 周分批卖出双创仓位，全额买回短债/国债进入空仓吃息模式。",
+            "reason": f"去漂移 B1250 = {b1250:+.2f}%（> +30%，辅助参考 R_p = {rp:.4f}）",
         }
-    if (b1250 is not None and b1250 < -30.0) or rp < 0.18 or (mb60 is not None and mb60 < -20.0):
+    if (b1250 is not None and b1250 < -40.0) or (mb60 is not None and mb60 < -20.0):
         return {
             "code": "DEEP_GREEN",
             "tone": "deep-green",
             "badge": "🟢🟢 深绿灯 · 极端深坑加速",
             "short": "深绿加速",
             "multiplier": 2,
-            "headline": "双创已跌入历史极低性价比深坑，周定投可翻倍至 2/12 份（50%创业板 + 50%科创50），严守分批纪律不梭哈。",
-            "reason": f"去漂移 B1250 = {b1250:+.2f}% / 价格比值 R_p = {rp:.4f} / 月线MA60乖离 = {mb60:+.2f}%",
+            "headline": "双创已跌入历史罕见绝望深坑，周定投可翻倍至 2/12 份（50%创业板 + 50%科创50），严守分批纪律不梭哈。",
+            "reason": f"去漂移 B1250 = {b1250:+.2f}%（< -40%）或创业板月线 MA60 乖离 = {mb60:+.2f}%（< -20%）",
         }
-    if (b1250 is not None and b1250 < -20.0) or rp < 0.21:
+    if b1250 is not None and b1250 < -30.0:
         return {
             "code": "GREEN",
             "tone": "green",
             "badge": "🟢 绿灯 · 左侧常态分批吸纳",
             "short": "绿灯定投",
             "multiplier": 1,
-            "headline": "双创相对红利处于左侧高性价比区间，按 12 周计划每周执行 1/12 份（50%创业板 + 50%科创50），未买入资金继续躺短债吃息。",
-            "reason": f"去漂移 B1250 = {b1250:+.2f}%（< -20%）或价格比值 R_p = {rp:.4f}（< 0.21）",
+            "headline": "双创相对红利进入严选左侧便宜区（历史 1 年胜率约 80%），按 12 周计划每周执行 1/12 份（50%创业板 + 50%科创50），余款继续躺短债吃息。",
+            "reason": f"去漂移 B1250 = {b1250:+.2f}%（< -30%，辅助参考 R_p = {rp:.4f}）",
         }
-    if (b1250 is not None and b1250 > 0.0) and rp > 0.26:
+    if b1250 is not None and b1250 > 0.0:
         return {
             "code": "GREY_PAUSE",
             "tone": "grey",
-            "badge": "⚪ 灰灯 · 中途反弹暂停/持仓观察",
+            "badge": "⚪ 灰灯 · 反弹至中枢上方/持仓观察",
             "short": "灰灯暂停",
             "multiplier": 0,
-            "headline": "已脱离左侧便宜区：若 12 周定投尚未建完则暂停余下加仓（余款留短债吃息）；已建双创份额继续持有，等待红灯止盈。",
-            "reason": f"去漂移 B1250 = {b1250:+.2f}%（> 0%）且价格比值 R_p = {rp:.4f}（> 0.26）",
+            "headline": "已反弹至 5 年均线中枢上方：若 12 周定投尚未建完则暂停余下加仓（余款留短债吃息）；已建双创份额继续持有，等待红灯止盈。",
+            "reason": f"去漂移 B1250 = {b1250:+.2f}%（介于 0% ~ +30%，辅助参考 R_p = {rp:.4f}）",
         }
     return {
         "code": "GREY",
@@ -220,8 +220,8 @@ def evaluate_main_light(b1250: float, rp: float, mb60: float) -> dict:
         "badge": "⚪ 灰灯 · 中性观望不动区",
         "short": "灰灯观望",
         "multiplier": 0,
-        "headline": "处于中性观望区，按兵不动：已有双创仓位继续持有，空仓资金继续躺短债/货基吃息，避免无意义折腾。",
-        "reason": f"去漂移 B1250 = {b1250:+.2f}%（介于 -20% ~ +30%）且价格比值 R_p = {rp:.4f}",
+        "headline": "处于中性观望区，按兵不动：已有双创仓位继续持有，空仓资金继续躺短债/货基吃息，不急追，等回调跌入 < -30% 严选便宜区再出手。",
+        "reason": f"去漂移 B1250 = {b1250:+.2f}%（介于 -30% ~ 0%，辅助参考 R_p = {rp:.4f}）",
     }
 
 
@@ -596,9 +596,10 @@ body {
 .gauge-track {
   position: relative; height: 12px; border-radius: 999px; overflow: visible;
   background: linear-gradient(90deg,
-    #047857 0%, #059669 18%, #10b981 30%,
-    #94a3b8 31%, #cbd5e1 76%,
-    #ef4444 78%, #dc2626 100%);
+    #047857 0%, #047857 10%,
+    #059669 10.5%, #10b981 20%,
+    #94a3b8 20.5%, #cbd5e1 79.5%,
+    #ef4444 80%, #dc2626 100%);
 }
 .gauge-needle {
   position: absolute; top: -5px; width: 14px; height: 22px; margin-left: -7px;
@@ -740,12 +741,12 @@ footer a { color: var(--blue); text-decoration: none; }
         <div class="gauge-needle" id="gauge-needle" style="left:50%"></div>
       </div>
       <div class="gauge-ticks num">
-        <span style="left:0%">-45%</span>
-        <span style="left:16.7%">-30%</span>
-        <span style="left:27.8%">-20%</span>
+        <span style="left:0%">-50%</span>
+        <span style="left:10%">-40%</span>
+        <span style="left:20%">-30%</span>
         <span style="left:50%">0%</span>
-        <span style="left:83.3%">+30%</span>
-        <span style="left:100%">+45%</span>
+        <span style="left:80%">+30%</span>
+        <span style="left:100%">+50%</span>
       </div>
     </div>
 
@@ -898,13 +899,13 @@ footer a { color: var(--blue); text-decoration: none; }
       </summary>
       <div class="rule-list">
         <div class="rule-box">
-          <h4>1. 主灯 · 双创空仓狙击红绿灯</h4>
+          <h4>1. 主灯 · 双创空仓狙击红绿灯（纯去漂移对称版）</h4>
           <ul>
-            <li><strong>深绿灯</strong>：去漂移 B1250 &lt; -30% 或 R_p &lt; 0.18 或 创业板月线MA60乖离 &lt; -20% → 周定投翻倍（2/12 份）。</li>
-            <li><strong>绿灯</strong>：B1250 &lt; -20% 或 R_p &lt; 0.21 → 每周定投 1/12 份双创（50%创业板 + 50%科创50），余款躺短债。</li>
-            <li><strong>灰灯</strong>：其余中性区 → 按兵不动；若 12 周未建完且 B1250 &gt; 0% &amp; R_p &gt; 0.26 则暂停加仓。</li>
-            <li><strong>红灯</strong>：B1250 &gt; +30% 或 R_p &gt; 0.34 → 12 周分批清仓双创，全额回归短债/国债空仓吃息。</li>
-            <li><strong>波动减速阀</strong>：创业板 20 日年化波动 &gt; 40% 或科创50 &gt; 45% → 严禁一次性梭哈。</li>
+            <li><strong>深绿灯</strong>：去漂移 B1250 &lt; -40% 或 创业板月线MA60乖离 &lt; -20% → 周定投翻倍（2/12 份）。</li>
+            <li><strong>绿灯</strong>：去漂移 B1250 &lt; -30%（历史约前 27% 便宜区，1 年胜率 ~80%）→ 每周定投 1/12 份双创，余款躺短债。</li>
+            <li><strong>灰灯</strong>：B1250 ∈ [-30%, +30%] → 按兵不动；若 12 周未建完且 B1250 &gt; 0% 则暂停加仓，已有份额持有等红灯。</li>
+            <li><strong>红灯</strong>：去漂移 B1250 &gt; +30% → 12 周分批清仓双创，全额回归短债/国债空仓吃息。</li>
+            <li><strong>波动减速阀</strong>：创业板 20 日年化波动 &gt; 40% 或科创50 &gt; 45% → 严禁一次性梭哈（R_p 仅作辅助核对）。</li>
           </ul>
         </div>
         <div class="rule-box">
@@ -980,9 +981,9 @@ const APP_DATA = __APP_DATA_JSON__;
   vb.className = 'vol-banner ' + (S.vol_brake.active ? 'active' : 'ok');
   vb.textContent = (S.vol_brake.active ? '⚠️ ' : '✅ ') + S.vol_brake.message;
 
-  // Gauge position (-45% to +45% mapped to 0%..100%)
-  const clampedB = Math.max(-45, Math.min(45, S.metrics.b1250));
-  const needlePct = ((clampedB + 45) / 90) * 100;
+  // Gauge position (-50% to +50% mapped 1:1 to 0%..100%)
+  const clampedB = Math.max(-50, Math.min(50, S.metrics.b1250));
+  const needlePct = ((clampedB + 50) / 100) * 100;
   document.getElementById('gauge-needle').style.left = needlePct.toFixed(1) + '%';
 
   const m = S.metrics;
@@ -990,7 +991,7 @@ const APP_DATA = __APP_DATA_JSON__;
     {
       label: '去漂移比值 B1250',
       val: fmtSign(m.b1250, 2, '%'),
-      valCls: m.b1250 < -20 ? 'dn' : m.b1250 > 30 ? 'up' : '',
+      valCls: m.b1250 < -30 ? 'dn' : m.b1250 > 30 ? 'up' : '',
       sub: `5年均线乖离 · 历史分位 ${m.b1250_pct_all}%`
     },
     {
@@ -1314,17 +1315,17 @@ const APP_DATA = __APP_DATA_JSON__;
       return {
         dates,
         yFmt: v => (v > 0 ? '+' : '') + v.toFixed(0) + '%',
-        includeValues: [-35, 35],
+        includeValues: [-45, 35],
         bands: [
-          { from: '-inf', to: -30, color: tc.deepGreenZone },
-          { from: -30, to: -20, color: tc.greenZone },
+          { from: '-inf', to: -40, color: tc.deepGreenZone },
+          { from: -40, to: -30, color: tc.greenZone },
           { from: 30, to: '+inf', color: tc.redZone },
         ],
         refLines: [
           { val: 30, color: '#dc2626', label: '红灯止盈 +30%' },
           { val: 0, color: '#94a3b8', dash: [2, 3], width: 1 },
-          { val: -20, color: '#059669', label: '绿灯吸纳 -20%' },
-          { val: -30, color: '#047857', label: '深绿加速 -30%', below: true },
+          { val: -30, color: '#059669', label: '绿灯吸纳 -30%' },
+          { val: -40, color: '#047857', label: '深绿加速 -40%', below: true },
         ],
         series: [{ name: '去漂移 B1250', data: sliceArr(SR.b1250, c1Range), color: '#2563eb', width: 2.2, fmt: v => fmtSign(v) }],
       };
@@ -1350,7 +1351,7 @@ const APP_DATA = __APP_DATA_JSON__;
       const rtr = sliceArr(SR.rtr, c1Range);
       const ma = sliceArr(SR.rtr_ma, c1Range);
       const upBand = ma.map(v => (v == null ? null : v * 1.3));
-      const dnBand = ma.map(v => (v == null ? null : v * 0.8));
+      const dnBand = ma.map(v => (v == null ? null : v * 0.7));
       return {
         dates,
         yFmt: v => v.toFixed(3),
@@ -1358,7 +1359,7 @@ const APP_DATA = __APP_DATA_JSON__;
           { name: '全收益比值 R_tr', data: rtr, color: '#2563eb', width: 2.2, fmt: v => v.toFixed(4) },
           { name: '5年移动均线 MA1250', data: ma, color: '#64748b', width: 1.5, dash: [5, 4], fmt: v => v.toFixed(4) },
           { name: '+30% 过热上轨', data: upBand, color: '#dc2626', width: 1.2, dash: [3, 3], fmt: v => v.toFixed(4) },
-          { name: '-20% 便宜下轨', data: dnBand, color: '#059669', width: 1.2, dash: [3, 3], fmt: v => v.toFixed(4) },
+          { name: '-30% 便宜下轨', data: dnBand, color: '#059669', width: 1.2, dash: [3, 3], fmt: v => v.toFixed(4) },
         ],
       };
     }
@@ -1473,7 +1474,7 @@ const APP_DATA = __APP_DATA_JSON__;
       <td>${r.kc50 != null ? r.kc50.toFixed(2) : '--'} <span class="${clsChg(r.kc50_chg)}" style="font-size:11.5px">${fmtSign(r.kc50_chg)}</span></td>
       <td>${r.hldb_tr.toFixed(2)} <span class="${clsChg(r.hldb_chg)}" style="font-size:11.5px">${fmtSign(r.hldb_chg)}</span></td>
       <td><strong>${r.rp.toFixed(4)}</strong></td>
-      <td class="${r.b1250 < -20 ? 'dn' : r.b1250 > 30 ? 'up' : ''}"><strong>${fmtSign(r.b1250)}</strong></td>
+      <td class="${r.b1250 < -30 ? 'dn' : r.b1250 > 30 ? 'up' : ''}"><strong>${fmtSign(r.b1250)}</strong></td>
       <td class="${r.hldb_b250 < -3 ? 'dn' : r.hldb_b250 > 10 ? 'up' : ''}">${fmtSign(r.hldb_b250)}</td>
       <td><span class="pill pill-sm tone-${r.tone}">${r.short}</span></td>
     </tr>
