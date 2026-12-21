@@ -492,7 +492,7 @@ def build_payload() -> dict:
     gold_last = gold.iloc[-1]
     gold_prev = gold.iloc[-2]
     df = df.merge(
-        gold[["date", "ma60", "ma200", "ma250", "b60", "b200", "b250"]].rename(
+        gold[["date", "ma60", "ma200", "ma250", "b60", "b200", "b250", "target_w"]].rename(
             columns={
                 "ma60": "gold_ma60",
                 "ma200": "gold_ma200",
@@ -500,6 +500,7 @@ def build_payload() -> dict:
                 "b60": "gold_b60",
                 "b200": "gold_b200",
                 "b250": "gold_b250",
+                "target_w": "gold_w",
             }
         ),
         on="date",
@@ -571,6 +572,7 @@ def build_payload() -> dict:
             "hldb_tr": round(float(r["hldb_tr"]), 2),
             "hldb_chg": round((float(r["hldb_tr"]) / float(p["hldb_tr"]) - 1.0) * 100.0, 2),
             "gold": round(float(r["gold"]), 3) if pd.notna(r["gold"]) else None,
+            "gold_chg": round((float(r["gold"]) / float(p["gold"]) - 1.0) * 100.0, 2) if pd.notna(r["gold"]) and pd.notna(p["gold"]) else None,
             "gold_b250": round(float(r["gold_b250"]), 2) if pd.notna(r["gold_b250"]) else None,
             "rp": round(float(r["ratio_p"]), 4),
             "b1250": round(float(r["b1250"]), 2),
@@ -726,6 +728,7 @@ def build_payload() -> dict:
         "gold_ma200": _round_list(chart_df["gold_ma200"], 3),
         "gold_ma250": _round_list(chart_df["gold_ma250"], 3),
         "gold_b250": _round_list(chart_df["gold_b250"], 2),
+        "gold_w": [None if pd.isna(v) else float(v) for v in chart_df["gold_w"]],
     }
 
     return {"snapshot": snapshot, "series": series_payload, "backtest": bt_data}
@@ -1174,6 +1177,7 @@ footer a { color: var(--blue); text-decoration: none; }
         </div>
       </div>
     </div>
+    <div class="chart-legend" id="c2-legend" style="display:none"></div>
     <div class="chart-box" id="c2-box">
       <canvas id="c2-canvas"></canvas>
       <div class="chart-tip num" id="c2-tip"></div>
@@ -1234,6 +1238,7 @@ footer a { color: var(--blue); text-decoration: none; }
             <th>价格比值 R_p</th>
             <th>去漂移 B1250</th>
             <th>红利 B250</th>
+            <th>黄金 B250</th>
             <th>主灯状态</th>
           </tr>
         </thead>
@@ -1290,6 +1295,7 @@ footer a { color: var(--blue); text-decoration: none; }
             <li><strong>🟢 趋势多头</strong>：站稳 <strong>MA200 × 1.03</strong> 且 B250 ≤ +25% → 配至 5%~10% 并持有。</li>
             <li><strong>🟡 泡沫减半</strong>：<strong>B250 &gt; +25%</strong> → 先卖出一半（留 5% 吃趋势鱼尾）；回落至 <strong>B250 &lt; +15%</strong> 再接回。</li>
             <li><strong>⚪ 偏空避熊</strong>：跌破 <strong>MA200 × 0.97</strong> → 转短债空仓（防黑天鹅最多留 2%~3% 观察仓），等重新站稳上轨再跟进。</li>
+            <li><strong>⚠️ 诚实提示（样本外）</strong>：趋势过滤并非无代价——在 2017–2023 震荡慢牛中会跑输死拿，实质是用少赚震荡钱换防 2011–2015（-44.7%）与 2026（-39.8%）大跌；+25% 削峰在 518880 上仅 2025–2026 触发，主要靠 20 年伦敦金 XAU 样本（2008/2009/2011/2020 共 4 次）验证。</li>
             <li><strong>⑤ 短债安全垫</strong>：只配 1~3 年短债 / 同业存单 A 类，<strong>远离 30Y 超长国债与美长债 TLT</strong>；另备 6~12 个月应急生活费。</li>
           </ul>
         </div>
@@ -1522,6 +1528,18 @@ const APP_DATA = __APP_DATA_JSON__;
 
       ctx.clearRect(0, 0, W, H);
 
+      // Vertical regime background shading (e.g. gold trend state: hold / trim / cash)
+      if (cfg.vBands) {
+        for (const vb of cfg.vBands) {
+          const x1 = xOf(vb.i0);
+          const x2 = xOf(vb.i1);
+          if (x2 > x1) {
+            ctx.fillStyle = vb.color;
+            ctx.fillRect(x1, pad.t, x2 - x1, ch);
+          }
+        }
+      }
+
       // Shaded bands
       if (cfg.bands) {
         for (const b of cfg.bands) {
@@ -1617,6 +1635,21 @@ const APP_DATA = __APP_DATA_JSON__;
         }
         ctx.stroke();
         ctx.restore();
+      }
+
+      // Optional event markers (buy / trim / exit signal dots)
+      if (cfg.markers) {
+        for (const mk of cfg.markers) {
+          if (mk.idx < 0 || mk.idx >= n || mk.val == null || !isFinite(mk.val)) continue;
+          const mx = xOf(mk.idx), my = yOf(mk.val);
+          ctx.beginPath();
+          ctx.fillStyle = mk.color;
+          ctx.arc(mx, my, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#fff';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
       }
 
       // Hover crosshair + dots
@@ -1764,16 +1797,71 @@ const APP_DATA = __APP_DATA_JSON__;
 
   // Chart 2 state (红利 H20269 / 黄金 518880 二合一雷达)
   let c2Asset = 'hldb', c2Metric = 'b250', c2Range = 1250;
+  function setSegActive(groupId, val) {
+    const el = document.getElementById(groupId);
+    el.querySelectorAll('.seg-btn').forEach(b => {
+      b.classList.toggle('active', b.getAttribute('data-val') === val);
+    });
+  }
   function updateC2Header() {
     const tEl = document.getElementById('c2-title');
     const sEl = document.getElementById('c2-sub');
+    const lEl = document.getElementById('c2-legend');
     if (c2Asset === 'hldb') {
       tEl.textContent = '🛡️ 红利低波全收益（H20269）买点与过热雷达';
       sEl.textContent = '绿线 -3% 下方为打折买点；黄线 +10% 偏热轻减（减 25%~30%）；红线 +15% 极端过热重减（留 30%~50% 底仓）';
+      lEl.style.display = 'none';
     } else {
-      tEl.textContent = '🥇 华安黄金ETF（518880 人民币）趋势通道与泡沫削峰雷达';
-      sEl.textContent = '净值图展示 MA200 ±3% 滞回通道（站稳上轨持仓 / 跌破下轨避熊）；乖离图 +25% 以上触发泡沫减半';
+      tEl.textContent = '🥇 华安黄金ETF（518880 人民币）趋势通道与买卖信号图';
+      sEl.textContent = '绿底=多头满仓(10%) · 黄底=B250>+25%泡沫减半(5%) · 灰底=破MA200-3%偏空避熊(0%)；圆点为真实策略切换点';
+      lEl.style.display = 'flex';
     }
+  }
+  function buildGoldOverlays(range, valArr) {
+    const wArr = sliceArr(SR.gold_w, range);
+    const n = wArr.length;
+    const dark = rootEl.getAttribute('data-theme') === 'dark';
+    const colors = {
+      1: dark ? 'rgba(16,185,129,0.09)' : 'rgba(5,150,105,0.07)',
+      0.5: dark ? 'rgba(251,191,36,0.14)' : 'rgba(217,119,6,0.11)',
+      0: dark ? 'rgba(148,163,184,0.11)' : 'rgba(100,116,139,0.09)',
+    };
+    const vBands = [];
+    const markers = [];
+    const changeMap = {};
+    let cur = null, start = 0;
+    for (let i = 0; i < n; i++) {
+      const w = wArr[i];
+      if (w == null) continue;
+      if (cur === null) { cur = w; start = i; continue; }
+      if (w !== cur) {
+        vBands.push({ i0: start, i1: i, color: colors[cur] || colors[0] });
+        const txt = `${Math.round(cur * 100)}% → ${Math.round(w * 100)}%`;
+        const col = w === 1 ? '#059669' : w === 0.5 ? '#d97706' : '#dc2626';
+        markers.push({ idx: i, val: valArr[i], color: col, text: txt });
+        changeMap[i] = txt;
+        cur = w;
+        start = i;
+      }
+    }
+    if (cur !== null && n > start) {
+      vBands.push({ i0: start, i1: n - 1, color: colors[cur] || colors[0] });
+    }
+    const lEl = document.getElementById('c2-legend');
+    lEl.innerHTML = `
+      <span class="legend-item" style="cursor:default"><span class="legend-swatch" style="background:rgba(5,150,105,0.5);height:10px;border-radius:2px"></span>满仓多头(100%)</span>
+      <span class="legend-item" style="cursor:default"><span class="legend-swatch" style="background:rgba(217,119,6,0.55);height:10px;border-radius:2px"></span>泡沫减半(50%)</span>
+      <span class="legend-item" style="cursor:default"><span class="legend-swatch" style="background:rgba(100,116,139,0.45);height:10px;border-radius:2px"></span>偏空避熊(0%)</span>
+      <span class="legend-item" style="cursor:default;color:var(--text-3)">· 当前窗口共 <strong>${markers.length}</strong> 次切换（圆点：绿买/黄减半/红避熊）</span>
+    `;
+    const extraTip = (idx) => {
+      const w = wArr[idx];
+      if (w == null) return '';
+      const st = w === 1 ? '多头满仓 (100%)' : w === 0.5 ? '泡沫减半 (50%)' : '偏空避熊 (0% 躺短债)';
+      const sw = changeMap[idx] ? `<br>⚡ 当日切换：<strong>${changeMap[idx]}</strong>` : '';
+      return `策略状态：${st}${sw}`;
+    };
+    return { vBands, markers, extraTip };
   }
   const drawC2 = setupChart('c2-canvas', 'c2-box', 'c2-tip', () => {
     const tc = getThemeColors();
@@ -1810,29 +1898,36 @@ const APP_DATA = __APP_DATA_JSON__;
       }
     } else {
       if (c2Metric === 'b250') {
+        const gb = sliceArr(SR.gold_b250, c2Range);
+        const ov = buildGoldOverlays(c2Range, gb);
         return {
           dates,
           yFmt: v => (v > 0 ? '+' : '') + v.toFixed(0) + '%',
           includeValues: [-12, 30],
-          bands: [
-            { from: 25, to: '+inf', color: tc.amberZone },
-          ],
+          vBands: ov.vBands,
+          markers: ov.markers,
+          extraTip: ov.extraTip,
           refLines: [
             { val: 25, color: '#d97706', label: '泡沫减半 +25%' },
             { val: 15, color: '#059669', label: '减仓接回 +15%', dash: [3, 4], width: 1.1 },
             { val: 0, color: '#94a3b8', dash: [2, 3], width: 1 },
           ],
-          series: [{ name: '黄金ETF B250', data: sliceArr(SR.gold_b250, c2Range), color: '#ca8a04', width: 2.2, fmt: v => fmtSign(v) }],
+          series: [{ name: '黄金ETF B250', data: gb, color: '#ca8a04', width: 2.2, fmt: v => fmtSign(v) }],
         };
       } else {
+        const gp = sliceArr(SR.gold, c2Range);
         const gma = sliceArr(SR.gold_ma200, c2Range);
         const gup = gma.map(v => (v == null ? null : v * 1.03));
         const gdn = gma.map(v => (v == null ? null : v * 0.97));
+        const ov = buildGoldOverlays(c2Range, gp);
         return {
           dates,
           yFmt: v => v.toFixed(2),
+          vBands: ov.vBands,
+          markers: ov.markers,
+          extraTip: ov.extraTip,
           series: [
-            { name: '华安黄金ETF 518880', data: sliceArr(SR.gold, c2Range), color: '#ca8a04', width: 2.2, fmt: v => v.toFixed(3) },
+            { name: '华安黄金ETF 518880', data: gp, color: '#ca8a04', width: 2.2, fmt: v => v.toFixed(3) },
             { name: '进场轨 MA200+3%', data: gup, color: '#059669', width: 1.2, dash: [3, 3], fmt: v => v.toFixed(3) },
             { name: 'MA200 牛熊线', data: gma, color: '#64748b', width: 1.5, dash: [5, 4], fmt: v => v.toFixed(3) },
             { name: '避熊轨 MA200-3%', data: gdn, color: '#dc2626', width: 1.2, dash: [3, 3], fmt: v => v.toFixed(3) },
@@ -1841,7 +1936,14 @@ const APP_DATA = __APP_DATA_JSON__;
       }
     }
   });
-  bindSeg('c2-asset', v => { c2Asset = v; updateC2Header(); drawC2(); });
+  bindSeg('c2-asset', v => {
+    c2Asset = v;
+    // 切换至黄金时默认展示更直观的 MA200±3% 通道与信号切换点图；红利默认展示 B250 乖离图
+    c2Metric = v === 'gold' ? 'price' : 'b250';
+    setSegActive('c2-metric', c2Metric);
+    updateC2Header();
+    drawC2();
+  });
   bindSeg('c2-metric', v => { c2Metric = v; drawC2(); });
   bindSeg('c2-range', v => { c2Range = Number(v); drawC2(); });
 
@@ -1916,10 +2018,11 @@ const APP_DATA = __APP_DATA_JSON__;
       <td>${r.cyb_p.toFixed(2)} <span class="${clsChg(r.cyb_chg)}" style="font-size:11.5px">${fmtSign(r.cyb_chg)}</span></td>
       <td>${r.kc50 != null ? r.kc50.toFixed(2) : '--'} <span class="${clsChg(r.kc50_chg)}" style="font-size:11.5px">${fmtSign(r.kc50_chg)}</span></td>
       <td>${r.hldb_tr.toFixed(2)} <span class="${clsChg(r.hldb_chg)}" style="font-size:11.5px">${fmtSign(r.hldb_chg)}</span></td>
-      <td>${r.gold != null ? r.gold.toFixed(3) : '--'} <span class="${r.gold_b250 < 0 ? 'dn' : r.gold_b250 > 20 ? 'up' : ''}" style="font-size:11.5px">${r.gold_b250 != null ? fmtSign(r.gold_b250, 1) : ''}</span></td>
+      <td>${r.gold != null ? r.gold.toFixed(3) : '--'} <span class="${clsChg(r.gold_chg)}" style="font-size:11.5px">${r.gold_chg != null ? fmtSign(r.gold_chg) : ''}</span></td>
       <td><strong>${r.rp.toFixed(4)}</strong></td>
       <td class="${r.b1250 < -30 ? 'dn' : r.b1250 > 30 ? 'up' : ''}"><strong>${fmtSign(r.b1250)}</strong></td>
       <td class="${r.hldb_b250 < -3 ? 'dn' : r.hldb_b250 > 10 ? 'up' : ''}">${fmtSign(r.hldb_b250)}</td>
+      <td class="${r.gold_b250 > 25 ? 'up' : r.gold_b250 < -10 ? 'dn' : ''}">${r.gold_b250 != null ? fmtSign(r.gold_b250) : '--'}</td>
       <td><span class="pill pill-sm tone-${r.tone}">${r.short}</span></td>
     </tr>
   `).join('');
