@@ -229,10 +229,34 @@ def run_backtest(df: pd.DataFrame) -> dict:
             vals5 = wts5 * tv
         nav_five[i] = tv
 
-    avg_cash_sniper = float(np.mean(1.0 - w_cyb))
-    avg_cash_combo = avg_cash_sniper * 0.5
-    avg_cash_gold = float(np.mean(1.0 - w_gold_arr))
-    avg_cash_five = 0.15 + avg_cash_sniper * 0.30 + avg_cash_gold * 0.10
+    # 各策略逐日“空仓吃息”比例（狙击仓空仓部分 + 固定国债安全垫），全历史与各区间窗口分别取均值
+    cash_sniper_arr = 1.0 - w_cyb
+    cash_gold_arr = 1.0 - w_gold_arr
+    no_cash = np.zeros(n, dtype=float)
+    curve_specs = [
+        ("five", "五层稳健组合（30红/30双创/15纳指/10金趋势/15短债）", "#2563EB", nav_five, 0.15 + cash_sniper_arr * 0.30 + cash_gold_arr * 0.10),
+        ("combo", "旧双引擎（50%红利 + 50%双创空仓狙击）", "#6366F1", nav_combo, cash_sniper_arr * 0.5),
+        ("sniper", "单引擎 · 双创/国债空仓狙击（B1250）", "#059669", nav_sniper, cash_sniper_arr),
+        ("hldb", "纯红利低波全收益长持（H20269）", "#D97706", nav_hldb, no_cash),
+        ("gold_strat", "黄金趋势+两步清仓B2（518880 +25/30%卖 · +15/5%接）", "#CA8A04", nav_gold_strat, cash_gold_arr),
+        ("gold", "纯黄金ETF死拿不动（518880 基准对照）", "#A16207", nav_gold, no_cash),
+        ("cyb", "纯创业板全收益长持（399606）", "#EF4444", nav_cyb, no_cash),
+    ]
+
+    def _stats_rows(sl: slice):
+        rows = []
+        for key, name, color, nav, cash_arr in curve_specs:
+            rows.append({
+                "key": key, "name": name, "color": color,
+                **_calc_metrics(pd.Series(nav[sl]), dates.iloc[sl], cash_ratio=float(np.mean(cash_arr[sl]))),
+            })
+        return rows
+
+    stats_all = _stats_rows(slice(0, n))
+    # 页面图三「1Y / 3Y / 5Y / 全历史」切换：取最近 N 个交易日为窗口，用同一套 _calc_metrics 复算区间绩效
+    # （区间回撤按窗口内峰值计算；键名与模板中 c3-range 按钮的 data-val 一一对应）
+    stats_by_range = {str(k): _stats_rows(slice(max(0, n - k), n)) for k in (250, 750, 1250)}
+    stats_by_range["0"] = stats_all
 
     return {
         "start_date": dates.iloc[0].strftime("%Y-%m-%d"),
@@ -246,15 +270,8 @@ def run_backtest(df: pd.DataFrame) -> dict:
         "gold": [round(float(x), 4) for x in nav_gold],
         "cyb": [round(float(x), 4) for x in nav_cyb],
         "sniper_weight": [round(float(x) * 100.0, 1) for x in w_cyb],
-        "stats": [
-            {"key": "five", "name": "五层稳健组合（30红/30双创/15纳指/10金趋势/15短债）", "color": "#2563EB", **_calc_metrics(pd.Series(nav_five), dates, cash_ratio=avg_cash_five)},
-            {"key": "combo", "name": "旧双引擎（50%红利 + 50%双创空仓狙击）", "color": "#6366F1", **_calc_metrics(pd.Series(nav_combo), dates, cash_ratio=avg_cash_combo)},
-            {"key": "sniper", "name": "单引擎 · 双创/国债空仓狙击（B1250）", "color": "#059669", **_calc_metrics(pd.Series(nav_sniper), dates, cash_ratio=avg_cash_sniper)},
-            {"key": "hldb", "name": "纯红利低波全收益长持（H20269）", "color": "#D97706", **_calc_metrics(pd.Series(nav_hldb), dates, cash_ratio=0.0)},
-            {"key": "gold_strat", "name": "黄金趋势+两步清仓B2（518880 +25/30%卖 · +15/5%接）", "color": "#CA8A04", **_calc_metrics(pd.Series(nav_gold_strat), dates, cash_ratio=avg_cash_gold)},
-            {"key": "gold", "name": "纯黄金ETF死拿不动（518880 基准对照）", "color": "#A16207", **_calc_metrics(pd.Series(nav_gold), dates, cash_ratio=0.0)},
-            {"key": "cyb", "name": "纯创业板全收益长持（399606）", "color": "#EF4444", **_calc_metrics(pd.Series(nav_cyb), dates, cash_ratio=0.0)},
-        ],
+        "stats": stats_all,
+        "stats_by_range": stats_by_range,
     }
 
 
@@ -1217,11 +1234,19 @@ footer a { color: var(--blue); text-decoration: none; }
     <div class="card-title-row">
       <div>
         <h2 class="card-title">🏆 长期真实全收益因果回测（<span id="bt-period">--</span>）</h2>
-        <div class="card-subtitle">严格 T 日信号 T+1 执行，计入单边 0.15% 摩擦成本，空仓期买入真实中证国债全收益（H11006）</div>
+        <div class="card-subtitle" id="bt-sub">严格 T 日信号 T+1 执行，计入单边 0.15% 摩擦成本，空仓期买入真实中证国债全收益（H11006）</div>
       </div>
-      <div class="seg-group" id="c3-scale">
-        <button class="seg-btn active" data-val="linear">线性净值</button>
-        <button class="seg-btn" data-val="log">对数坐标</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <div class="seg-group" id="c3-scale">
+          <button class="seg-btn active" data-val="linear">线性净值</button>
+          <button class="seg-btn" data-val="log">对数坐标</button>
+        </div>
+        <div class="seg-group" id="c3-range">
+          <button class="seg-btn" data-val="250">1Y</button>
+          <button class="seg-btn" data-val="750">3Y</button>
+          <button class="seg-btn" data-val="1250">5Y</button>
+          <button class="seg-btn active" data-val="0">全历史</button>
+        </div>
       </div>
     </div>
     <div class="chart-legend" id="c3-legend"></div>
@@ -1233,7 +1258,7 @@ footer a { color: var(--blue); text-decoration: none; }
       <table class="num">
         <thead>
           <tr>
-            <th>策略对比（全收益含息口径）</th>
+            <th>策略对比（全收益含息口径 · <span id="bt-scope">全历史</span>）</th>
             <th>累计收益</th>
             <th>年化收益</th>
             <th>最大回撤</th>
@@ -1997,9 +2022,10 @@ const APP_DATA = __APP_DATA_JSON__;
   bindSeg('c2-metric', v => { c2Metric = v; drawC2(); });
   bindSeg('c2-range', v => { c2Range = Number(v); drawC2(); });
 
-  // Chart 3: Backtest
-  document.getElementById('bt-period').textContent = `${BT.start_date} ~ ${BT.end_date}`;
-  let c3Log = false;
+  // Chart 3: Backtest（1Y/3Y/5Y/全历史 切换：区间内各曲线以区间首日归一为 1.00x，绩效表同步切到区间口径）
+  const BT_SUB_FULL = '严格 T 日信号 T+1 执行，计入单边 0.15% 摩擦成本，空仓期买入真实中证国债全收益（H11006）';
+  const BT_RANGE_LABEL = { 250: '近1年', 750: '近3年', 1250: '近5年', 0: '全历史' };
+  let c3Log = false, c3Range = 0;
   const c3Hidden = { combo: true, gold: true };
   const c3Meta = [
     { key: 'five', name: '五层稳健组合 (30红/30双创/15纳指/10金趋势/15短债)', color: '#2563eb', width: 2.8 },
@@ -2010,6 +2036,33 @@ const APP_DATA = __APP_DATA_JSON__;
     { key: 'gold', name: '纯黄金ETF死拿基准 (518880)', color: '#a16207', width: 1.4, dash: [2, 3] },
     { key: 'cyb', name: '纯创业板全收益 (399606)', color: '#ef4444', width: 1.4, dash: [4, 3] },
   ];
+
+  // 区间首日在全长数组中的下标（与 sliceArr 同款取尾逻辑；全历史时 off=0）
+  function c3Offset() {
+    return c3Range > 0 && BT.dates.length > c3Range ? BT.dates.length - c3Range : 0;
+  }
+  function updateC3Header() {
+    const dates = sliceArr(BT.dates, c3Range);
+    const label = BT_RANGE_LABEL[c3Range];
+    document.getElementById('bt-period').textContent = `${dates[0]} ~ ${dates[dates.length - 1]}`;
+    document.getElementById('bt-scope').textContent = label;
+    document.getElementById('bt-sub').textContent = c3Range === 0 ? BT_SUB_FULL
+      : `${BT_SUB_FULL}；当前为${label}区间视角，各曲线以区间首日归一为 1.00x`;
+  }
+  function renderBtTable() {
+    document.getElementById('bt-tbody').innerHTML = BT.stats_by_range[String(c3Range)].map(r => `
+      <tr>
+        <td><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${r.color};margin-right:7px"></span><strong>${r.name}</strong></td>
+        <td class="${clsChg(r.total_ret)}"><strong>${fmtSign(r.total_ret, 1)}</strong></td>
+        <td class="${clsChg(r.cagr)}"><strong>${fmtSign(r.cagr, 2)}</strong></td>
+        <td class="dn">${r.mdd.toFixed(1)}%</td>
+        <td>${r.ann_vol.toFixed(1)}%</td>
+        <td><strong>${r.sharpe.toFixed(2)}</strong></td>
+        <td>${r.calmar.toFixed(2)}</td>
+        <td>${r.cash_pct != null ? r.cash_pct.toFixed(1) + '%' : '0.0%'}</td>
+      </tr>
+    `).join('');
+  }
 
   const legendEl = document.getElementById('c3-legend');
   function renderLegend() {
@@ -2028,38 +2081,34 @@ const APP_DATA = __APP_DATA_JSON__;
     });
   }
 
-  const drawC3 = setupChart('c3-canvas', 'c3-box', 'c3-tip', () => ({
-    dates: BT.dates,
-    logScale: c3Log,
-    yFmt: v => v.toFixed(2) + 'x',
-    refLines: [{ val: 1.0, color: '#94a3b8', dash: [2, 3], width: 1 }],
-    series: c3Meta.map(m => ({
-      name: m.name,
-      data: BT[m.key],
-      color: m.color,
-      width: m.width,
-      dash: m.dash,
-      hidden: !!c3Hidden[m.key],
-      fmt: v => v.toFixed(3) + 'x (' + fmtSign((v - 1) * 100, 1) + ')',
-    })),
-    extraTip: idx => `当日狙击仓双创仓位：${BT.sniper_weight[idx]}%（其余在国债吃息）`,
-  }));
+  const drawC3 = setupChart('c3-canvas', 'c3-box', 'c3-tip', () => {
+    const off = c3Offset();
+    return {
+      dates: BT.dates.slice(off),
+      logScale: c3Log,
+      yFmt: v => v.toFixed(2) + 'x',
+      refLines: [{ val: 1.0, color: '#94a3b8', dash: [2, 3], width: 1 }],
+      series: c3Meta.map(m => {
+        const full = BT[m.key];
+        const base = full[off];   // 全历史时首值恒为 1.0，归一不改变原曲线
+        return {
+          name: m.name,
+          data: full.slice(off).map(v => v / base),
+          color: m.color,
+          width: m.width,
+          dash: m.dash,
+          hidden: !!c3Hidden[m.key],
+          fmt: v => v.toFixed(3) + 'x (' + fmtSign((v - 1) * 100, 1) + ')',
+        };
+      }),
+      extraTip: idx => `当日狙击仓双创仓位：${BT.sniper_weight[off + idx]}%（其余在国债吃息）`,
+    };
+  });
   bindSeg('c3-scale', v => { c3Log = (v === 'log'); drawC3(); });
+  bindSeg('c3-range', v => { c3Range = Number(v); updateC3Header(); renderBtTable(); drawC3(); });
   renderLegend();
-
-  // Backtest table
-  document.getElementById('bt-tbody').innerHTML = BT.stats.map(r => `
-    <tr>
-      <td><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${r.color};margin-right:7px"></span><strong>${r.name}</strong></td>
-      <td class="${clsChg(r.total_ret)}"><strong>${fmtSign(r.total_ret, 1)}</strong></td>
-      <td class="${clsChg(r.cagr)}"><strong>${fmtSign(r.cagr, 2)}</strong></td>
-      <td class="dn">${r.mdd.toFixed(1)}%</td>
-      <td>${r.ann_vol.toFixed(1)}%</td>
-      <td><strong>${r.sharpe.toFixed(2)}</strong></td>
-      <td>${r.calmar.toFixed(2)}</td>
-      <td>${r.cash_pct != null ? r.cash_pct.toFixed(1) + '%' : '0.0%'}</td>
-    </tr>
-  `).join('');
+  updateC3Header();
+  renderBtTable();
 
   // Recent 10 days table
   document.getElementById('recent-tbody').innerHTML = S.recent.map(r => `
