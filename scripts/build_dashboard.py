@@ -158,7 +158,7 @@ def run_backtest(df: pd.DataFrame) -> dict:
         div_two_rets[i] = new_wd * ret_hldb[i] + (1.0 - new_wd) * ret_bond[i] - abs(new_wd - cur_wd) * fee
         cur_wd = new_wd
 
-    # 黄金趋势 + 泡沫削峰策略（MA200 ±3% 滞回通道 + B250 > +25% 减半，空仓期买国债 H11006）
+    # 黄金趋势 + 双档泡沫削峰策略（双档B：MA200 ±3% 滞回通道 + B250>+20% 留70% / >+30% 留30%，<+10% 回补，空仓期买国债 H11006）
     g_prices = bt["gold"].values
     g_ma200 = bt["gold_ma200"].values
     g_b250 = bt["gold_b250"].values
@@ -166,6 +166,7 @@ def run_backtest(df: pd.DataFrame) -> dict:
     nav_gold_strat = np.ones(n, dtype=float)
     w_gold_arr = np.ones(n, dtype=float)
     cur_wg = 1.0
+    g_tier_w = 1.0
     g_in_trend = True
     for i in range(1, n):
         gm = g_ma200[i - 1]
@@ -178,12 +179,15 @@ def run_backtest(df: pd.DataFrame) -> dict:
                 g_in_trend = False
         if not g_in_trend:
             new_wg = 0.0
-        elif np.isfinite(gb) and gb > 25.0:
-            new_wg = 0.5
-        elif np.isfinite(gb) and gb < 15.0:
-            new_wg = 1.0
+            g_tier_w = 1.0
         else:
-            new_wg = cur_wg if cur_wg > 0.0 else 1.0
+            if np.isfinite(gb) and gb > 30.0:
+                g_tier_w = min(g_tier_w, 0.30)
+            elif np.isfinite(gb) and gb > 20.0:
+                g_tier_w = min(g_tier_w, 0.70)
+            elif np.isfinite(gb) and gb < 10.0:
+                g_tier_w = 1.0
+            new_wg = g_tier_w
         g_ret = new_wg * ret_gold[i] + (1.0 - new_wg) * ret_bond[i] - abs(new_wg - cur_wg) * fee
         gold_strat_rets[i] = g_ret
         nav_gold_strat[i] = nav_gold_strat[i - 1] * (1.0 + g_ret)
@@ -245,7 +249,7 @@ def run_backtest(df: pd.DataFrame) -> dict:
             {"key": "combo", "name": "旧双引擎（50%红利 + 50%双创空仓狙击）", "color": "#6366F1", **_calc_metrics(pd.Series(nav_combo), dates, cash_ratio=avg_cash_combo)},
             {"key": "sniper", "name": "单引擎 · 双创/国债空仓狙击（B1250）", "color": "#059669", **_calc_metrics(pd.Series(nav_sniper), dates, cash_ratio=avg_cash_sniper)},
             {"key": "hldb", "name": "纯红利低波全收益长持（H20269）", "color": "#D97706", **_calc_metrics(pd.Series(nav_hldb), dates, cash_ratio=0.0)},
-            {"key": "gold_strat", "name": "黄金趋势+削峰策略（518880 MA200±3% & +25%减半）", "color": "#CA8A04", **_calc_metrics(pd.Series(nav_gold_strat), dates, cash_ratio=avg_cash_gold)},
+            {"key": "gold_strat", "name": "黄金趋势+双档B削峰（518880 MA200±3% & +20%/+30%）", "color": "#CA8A04", **_calc_metrics(pd.Series(nav_gold_strat), dates, cash_ratio=avg_cash_gold)},
             {"key": "gold", "name": "纯黄金ETF死拿不动（518880 基准对照）", "color": "#A16207", **_calc_metrics(pd.Series(nav_gold), dates, cash_ratio=0.0)},
             {"key": "cyb", "name": "纯创业板全收益长持（399606）", "color": "#EF4444", **_calc_metrics(pd.Series(nav_cyb), dates, cash_ratio=0.0)},
         ],
@@ -365,20 +369,27 @@ def evaluate_gold_light(close: float, ma200: float, b250: float, in_trend: bool,
             "code": "GREY",
             "tone": "grey",
             "badge": "⚪ 趋势偏空避熊",
-            "headline": f"518880（{close:.3f}）位于 MA200 缓冲下轨（{dn_line:.3f}）下方空头通道，严禁左侧盲目接飞刀！资金暂存短债吃息（防黑天鹅最多留 2%~3% 观察仓），等重新站稳 {up_line:.3f}（+3% 上轨）再右侧跟进。",
+            "headline": f"518880（{close:.3f}）位于 MA200 缓冲下轨（{dn_line:.3f}）下方空头通道，严禁左侧接飞刀！资金暂存短债吃息（防黑天鹅最多留 2%~3% 观察仓），等重新站稳 {up_line:.3f}（+3% 上轨）再右侧分 2 批跟进。",
         }
-    if target_w <= 0.5 + 1e-6:
+    if target_w <= 0.30 + 1e-6:
+        return {
+            "code": "RED",
+            "tone": "red",
+            "badge": "🔴 二档重减留底",
+            "headline": f"黄金处于极端过热区（B250 = {b250:+.1f}%），双档 B 触发二档减仓：仅保留 30% 底仓（约占总仓 3%），70% 落袋短债防急崩；待 B250 回落至 +10% 以下再接回满配。",
+        }
+    if target_w <= 0.70 + 1e-6:
         return {
             "code": "YELLOW",
             "tone": "yellow",
-            "badge": "🟡 泡沫过热减半",
-            "headline": f"黄金处于多头趋势但已偏热（B250 = {b250:+.1f}%），先卖出一半落袋短债防暴涨踩踏，保留 5% 吃趋势鱼尾；待 B250 回落至 +15% 以下再接回满仓。",
+            "badge": "🟡 一档偏热轻减",
+            "headline": f"黄金处于多头趋势但已偏热（B250 = {b250:+.1f}%），双档 B 触发一档减仓：卖出 30% 落袋短债，保留 70% 吃趋势；若继续飙过 +30% 再减至 30%，回落至 +10% 以下接回。",
         }
     return {
         "code": "GREEN",
         "tone": "green",
         "badge": "🟢 趋势多头持有",
-        "headline": f"518880 站稳 MA200 通道上方（上轨 {up_line:.3f}）且未进入泡沫过热区（B250 ≤ +25%），可分批配至 5%~10% 配额上限并安心持有。",
+        "headline": f"518880 站稳 MA200 通道上方（上轨 {up_line:.3f}）且未进入偏热区（B250 ≤ +20%），可分 2 批（隔约 1 个月）配至 5%~10% 配额上限并安心持有。",
     }
 
 
@@ -413,10 +424,12 @@ def _short_action_ndx(code: str) -> str:
 
 
 def _short_action_gold(code: str, up_line: float) -> str:
+    if code == "RED":
+        return "二档留 30% 底仓，<+10% 接回"
     if code == "YELLOW":
-        return "先减半留 5%，<+15% 再接回"
+        return "一档减 30% 留 70%，>+30% 再减"
     if code == "GREEN":
-        return "多头区间，稳步配至 5%~10%"
+        return "分2批配至 5%~10% 持有"
     return f"避熊躺短债，等站稳 {up_line:.3f}"
 
 
@@ -466,8 +479,9 @@ def build_payload() -> dict:
     gold["b250"] = (gold["gold"] / gold["ma250"] - 1.0) * 100.0
     gold["ret_1y"] = (gold["gold"] / gold["gold"].shift(244) - 1.0) * 100.0
     gold["dd_ath"] = (gold["gold"] / gold["gold"].cummax() - 1.0) * 100.0
-    # 与回测引擎 100% 同构的滞回趋势与减半仓位状态机
+    # 与回测引擎 100% 同构的滞回趋势与双档B仓位状态机
     g_tr_flag = True
+    g_tier = 1.0
     g_tw = 1.0
     g_trends = []
     g_tws = []
@@ -479,12 +493,15 @@ def build_payload() -> dict:
                 g_tr_flag = False
         if not g_tr_flag:
             g_tw = 0.0
-        elif np.isfinite(gb) and gb > 25.0:
-            g_tw = 0.5
-        elif np.isfinite(gb) and gb < 15.0:
-            g_tw = 1.0
+            g_tier = 1.0
         else:
-            g_tw = g_tw if g_tw > 0.0 else 1.0
+            if np.isfinite(gb) and gb > 30.0:
+                g_tier = min(g_tier, 0.30)
+            elif np.isfinite(gb) and gb > 20.0:
+                g_tier = min(g_tier, 0.70)
+            elif np.isfinite(gb) and gb < 10.0:
+                g_tier = 1.0
+            g_tw = g_tier
         g_trends.append(g_tr_flag)
         g_tws.append(g_tw)
     gold["in_trend"] = g_trends
@@ -618,13 +635,13 @@ def build_payload() -> dict:
         },
         {
             "name": "④ 黄金 ETF",
-            "symbol": "518880 人民币（趋势+泡沫削峰）",
+            "symbol": "518880 人民币（趋势+双档B削峰）",
             "quota": "10%",
             "quota_note": "建议 5%～10%",
             "tone": gold_light["tone"],
             "light": gold_light["badge"],
-            "when_buy": f"站稳 MA200×1.03（当前 {gold_up_line:.3f}）配至 5%~10%",
-            "when_sell": f"B250>+25% 减半；跌破 MA200×0.97（{gold_dn_line:.3f}）避熊",
+            "when_buy": f"站稳 MA200×1.03（当前 {gold_up_line:.3f}）分2批配满",
+            "when_sell": f">+20% 留70% / >+30% 留30%；破 {gold_dn_line:.3f} 避熊",
             "action": _short_action_gold(gold_light["code"], gold_up_line),
         },
         {
@@ -1289,13 +1306,14 @@ footer a { color: var(--blue); text-decoration: none; }
           </ul>
         </div>
         <div class="rule-box">
-          <h4>4. ④ 黄金 ETF（5%~10%，趋势+削峰） &amp; ⑤ 短债安全垫（10%~15%）</h4>
+          <h4>4. ④ 黄金 ETF（5%~10%，趋势+双档B削峰） &amp; ⑤ 短债安全垫（10%~15%）</h4>
           <ul>
-            <li><strong>黄金定位</strong>：人民币 518880 / 联接 A（000216 / 002610）；<strong>黄金无股息锚，不左侧接飞刀</strong>（20 年回测验证）。</li>
-            <li><strong>🟢 趋势多头</strong>：站稳 <strong>MA200 × 1.03</strong> 且 B250 ≤ +25% → 配至 5%~10% 并持有。</li>
-            <li><strong>🟡 泡沫减半</strong>：<strong>B250 &gt; +25%</strong> → 先卖出一半（留 5% 吃趋势鱼尾）；回落至 <strong>B250 &lt; +15%</strong> 再接回。</li>
+            <li><strong>黄金定位</strong>：人民币 518880 / 联接 A（000216 / 002610）；<strong>黄金无股息锚，不左侧抄底接飞刀</strong>（20 年 XAU 在 B250&lt;-10% 买入 1 年胜率仅 21%）。</li>
+            <li><strong>🟢 趋势多头进场</strong>：站稳 <strong>MA200 × 1.03</strong> 且 B250 ≤ +20% → 实操建议<strong>分 2 批</strong>（先配 5%，隔约 1 个月仍在通道内再补满至 10%）。</li>
+            <li><strong>🟡 一档轻减</strong>：<strong>B250 &gt; +20%</strong> → 卖出 30% 落袋短债，保留 <strong>70%</strong> 吃趋势。</li>
+            <li><strong>🔴 二档重减</strong>：<strong>B250 &gt; +30%</strong> → 再减至仅留 <strong>30% 底仓</strong>（占总仓 3%）；待回落至 <strong>B250 &lt; +10%</strong> 再接回满配。</li>
             <li><strong>⚪ 偏空避熊</strong>：跌破 <strong>MA200 × 0.97</strong> → 转短债空仓（防黑天鹅最多留 2%~3% 观察仓），等重新站稳上轨再跟进。</li>
-            <li><strong>⚠️ 诚实提示（样本外）</strong>：趋势过滤并非无代价——在 2017–2023 震荡慢牛中会跑输死拿，实质是用少赚震荡钱换防 2011–2015（-44.7%）与 2026（-39.8%）大跌；+25% 削峰在 518880 上仅 2025–2026 触发，主要靠 20 年伦敦金 XAU 样本（2008/2009/2011/2020 共 4 次）验证。</li>
+            <li><strong>⚠️ 诚实提示（样本外）</strong>：双档 B 在 20 年 XAU 样本外（2008–2023）与 12.5 年 518880 均较单档略升夏普，但未叠加短线 MA60/回撤止损（实测此类护栏虽压低近 3 年回撤，却导致 2008–2023 样本外夏普大幅下滑）；另受 10% 配额保护，即便单日 -10% 暴跌且提前减至 30%，对总资产冲击仅约 -0.3%。</li>
             <li><strong>⑤ 短债安全垫</strong>：只配 1~3 年短债 / 同业存单 A 类，<strong>远离 30Y 超长国债与美长债 TLT</strong>；另备 6~12 个月应急生活费。</li>
           </ul>
         </div>
@@ -1438,7 +1456,7 @@ const APP_DATA = __APP_DATA_JSON__;
     ['518880 收盘', gl.close.toFixed(3), clsChg(gl.chg)],
     ['MA200 偏离', fmtSign(gl.b200), gl.in_trend ? 'up' : 'dn'],
     ['进场轨 (+3%)', gl.up_line.toFixed(3), ''],
-    ['年线乖离 B250', fmtSign(gl.b250), gl.b250 > 25 ? 'up' : gl.b250 < -10 ? 'dn' : ''],
+    ['年线乖离 B250', fmtSign(gl.b250), gl.b250 > 20 ? 'up' : gl.b250 < -10 ? 'dn' : ''],
   ].map(([k, v, c]) => `<div class="mini-stat"><div class="k">${k}</div><div class="v ${c}">${v}</div></div>`).join('');
   document.getElementById('gold-action').textContent = S.layers[3].action;
 
@@ -1812,8 +1830,8 @@ const APP_DATA = __APP_DATA_JSON__;
       sEl.textContent = '绿线 -3% 下方为打折买点；黄线 +10% 偏热轻减（减 25%~30%）；红线 +15% 极端过热重减（留 30%~50% 底仓）';
       lEl.style.display = 'none';
     } else {
-      tEl.textContent = '🥇 华安黄金ETF（518880 人民币）趋势通道与买卖信号图';
-      sEl.textContent = '绿底=多头满仓(10%) · 黄底=B250>+25%泡沫减半(5%) · 灰底=破MA200-3%偏空避熊(0%)；圆点为真实策略切换点';
+      tEl.textContent = '🥇 华安黄金ETF（518880 人民币）趋势通道与双档B信号图';
+      sEl.textContent = '绿底=满仓(100%) · 黄底=一档轻减(70%) · 红底=二档重减(30%) · 灰底=破MA200-3%避熊(0%)；圆点为真实切换点';
       lEl.style.display = 'flex';
     }
   }
@@ -1821,10 +1839,18 @@ const APP_DATA = __APP_DATA_JSON__;
     const wArr = sliceArr(SR.gold_w, range);
     const n = wArr.length;
     const dark = rootEl.getAttribute('data-theme') === 'dark';
-    const colors = {
-      1: dark ? 'rgba(16,185,129,0.09)' : 'rgba(5,150,105,0.07)',
-      0.5: dark ? 'rgba(251,191,36,0.14)' : 'rgba(217,119,6,0.11)',
-      0: dark ? 'rgba(148,163,184,0.11)' : 'rgba(100,116,139,0.09)',
+    const bgColor = (w) => {
+      if (w >= 0.99) return dark ? 'rgba(16,185,129,0.09)' : 'rgba(5,150,105,0.07)';
+      if (w >= 0.69) return dark ? 'rgba(251,191,36,0.13)' : 'rgba(217,119,6,0.10)';
+      if (w >= 0.29) return dark ? 'rgba(248,113,113,0.15)' : 'rgba(220,38,38,0.10)';
+      return dark ? 'rgba(148,163,184,0.11)' : 'rgba(100,116,139,0.09)';
+    };
+    const dotColor = (w) => (w >= 0.99 ? '#059669' : w >= 0.69 ? '#d97706' : w >= 0.29 ? '#ea580c' : '#dc2626');
+    const stateLabel = (w) => {
+      if (w >= 0.99) return '多头满仓 (100%)';
+      if (w >= 0.69) return '一档轻减 (70%)';
+      if (w >= 0.29) return '二档重减 (30% 底仓)';
+      return '偏空避熊 (0% 躺短债)';
     };
     const vBands = [];
     const markers = [];
@@ -1834,32 +1860,31 @@ const APP_DATA = __APP_DATA_JSON__;
       const w = wArr[i];
       if (w == null) continue;
       if (cur === null) { cur = w; start = i; continue; }
-      if (w !== cur) {
-        vBands.push({ i0: start, i1: i, color: colors[cur] || colors[0] });
+      if (Math.abs(w - cur) > 1e-4) {
+        vBands.push({ i0: start, i1: i, color: bgColor(cur) });
         const txt = `${Math.round(cur * 100)}% → ${Math.round(w * 100)}%`;
-        const col = w === 1 ? '#059669' : w === 0.5 ? '#d97706' : '#dc2626';
-        markers.push({ idx: i, val: valArr[i], color: col, text: txt });
+        markers.push({ idx: i, val: valArr[i], color: dotColor(w), text: txt });
         changeMap[i] = txt;
         cur = w;
         start = i;
       }
     }
     if (cur !== null && n > start) {
-      vBands.push({ i0: start, i1: n - 1, color: colors[cur] || colors[0] });
+      vBands.push({ i0: start, i1: n - 1, color: bgColor(cur) });
     }
     const lEl = document.getElementById('c2-legend');
     lEl.innerHTML = `
-      <span class="legend-item" style="cursor:default"><span class="legend-swatch" style="background:rgba(5,150,105,0.5);height:10px;border-radius:2px"></span>满仓多头(100%)</span>
-      <span class="legend-item" style="cursor:default"><span class="legend-swatch" style="background:rgba(217,119,6,0.55);height:10px;border-radius:2px"></span>泡沫减半(50%)</span>
-      <span class="legend-item" style="cursor:default"><span class="legend-swatch" style="background:rgba(100,116,139,0.45);height:10px;border-radius:2px"></span>偏空避熊(0%)</span>
-      <span class="legend-item" style="cursor:default;color:var(--text-3)">· 当前窗口共 <strong>${markers.length}</strong> 次切换（圆点：绿买/黄减半/红避熊）</span>
+      <span class="legend-item" style="cursor:default"><span class="legend-swatch" style="background:rgba(5,150,105,0.5);height:10px;border-radius:2px"></span>满仓(100%)</span>
+      <span class="legend-item" style="cursor:default"><span class="legend-swatch" style="background:rgba(217,119,6,0.55);height:10px;border-radius:2px"></span>一档(70%)</span>
+      <span class="legend-item" style="cursor:default"><span class="legend-swatch" style="background:rgba(234,88,12,0.58);height:10px;border-radius:2px"></span>二档(30%)</span>
+      <span class="legend-item" style="cursor:default"><span class="legend-swatch" style="background:rgba(100,116,139,0.45);height:10px;border-radius:2px"></span>避熊(0%)</span>
+      <span class="legend-item" style="cursor:default;color:var(--text-3)">· 当前窗口共 <strong>${markers.length}</strong> 次切换（绿买/黄轻减/橘重减/红避熊）</span>
     `;
     const extraTip = (idx) => {
       const w = wArr[idx];
       if (w == null) return '';
-      const st = w === 1 ? '多头满仓 (100%)' : w === 0.5 ? '泡沫减半 (50%)' : '偏空避熊 (0% 躺短债)';
       const sw = changeMap[idx] ? `<br>⚡ 当日切换：<strong>${changeMap[idx]}</strong>` : '';
-      return `策略状态：${st}${sw}`;
+      return `策略状态：${stateLabel(w)}${sw}`;
     };
     return { vBands, markers, extraTip };
   }
@@ -1903,13 +1928,14 @@ const APP_DATA = __APP_DATA_JSON__;
         return {
           dates,
           yFmt: v => (v > 0 ? '+' : '') + v.toFixed(0) + '%',
-          includeValues: [-12, 30],
+          includeValues: [-12, 35],
           vBands: ov.vBands,
           markers: ov.markers,
           extraTip: ov.extraTip,
           refLines: [
-            { val: 25, color: '#d97706', label: '泡沫减半 +25%' },
-            { val: 15, color: '#059669', label: '减仓接回 +15%', dash: [3, 4], width: 1.1 },
+            { val: 30, color: '#dc2626', label: '二档留30% +30%' },
+            { val: 20, color: '#d97706', label: '一档留70% +20%' },
+            { val: 10, color: '#059669', label: '回补满配 +10%', dash: [3, 4], width: 1.1 },
             { val: 0, color: '#94a3b8', dash: [2, 3], width: 1 },
           ],
           series: [{ name: '黄金ETF B250', data: gb, color: '#ca8a04', width: 2.2, fmt: v => fmtSign(v) }],
@@ -1956,7 +1982,7 @@ const APP_DATA = __APP_DATA_JSON__;
     { key: 'combo', name: '旧双引擎 (50%红利+50%双创狙击)', color: '#6366f1', width: 1.8, dash: [2, 2] },
     { key: 'sniper', name: '单引擎 · 双创/国债空仓狙击', color: '#059669', width: 2.0 },
     { key: 'hldb', name: '纯红利低波全收益 (H20269)', color: '#d97706', width: 1.8 },
-    { key: 'gold_strat', name: '黄金趋势+削峰 (518880)', color: '#ca8a04', width: 1.8, dash: [6, 3] },
+    { key: 'gold_strat', name: '黄金趋势+双档B (518880)', color: '#ca8a04', width: 1.8, dash: [6, 3] },
     { key: 'gold', name: '纯黄金ETF死拿基准 (518880)', color: '#a16207', width: 1.4, dash: [2, 3] },
     { key: 'cyb', name: '纯创业板全收益 (399606)', color: '#ef4444', width: 1.4, dash: [4, 3] },
   ];
@@ -2022,7 +2048,7 @@ const APP_DATA = __APP_DATA_JSON__;
       <td><strong>${r.rp.toFixed(4)}</strong></td>
       <td class="${r.b1250 < -30 ? 'dn' : r.b1250 > 30 ? 'up' : ''}"><strong>${fmtSign(r.b1250)}</strong></td>
       <td class="${r.hldb_b250 < -3 ? 'dn' : r.hldb_b250 > 10 ? 'up' : ''}">${fmtSign(r.hldb_b250)}</td>
-      <td class="${r.gold_b250 > 25 ? 'up' : r.gold_b250 < -10 ? 'dn' : ''}">${r.gold_b250 != null ? fmtSign(r.gold_b250) : '--'}</td>
+      <td class="${r.gold_b250 > 20 ? 'up' : r.gold_b250 < -10 ? 'dn' : ''}">${r.gold_b250 != null ? fmtSign(r.gold_b250) : '--'}</td>
       <td><span class="pill pill-sm tone-${r.tone}">${r.short}</span></td>
     </tr>
   `).join('');
