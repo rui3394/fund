@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 多源容灾增量数据拉取脚本（支持本地运行 & GitHub Actions 海外服务器运行）
-维护 data/ 目录下 8 条官方指数日线 CSV：
+维护 data/ 目录下 9 条官方指数 / ETF 日线 CSV：
   - 399006.csv : 创业板指（价格指数）
   - 399606.csv : 创业板全收益（含分红再投资）
   - H30269.csv : 中证红利低波（价格指数）
@@ -11,6 +11,7 @@
   - 000922.csv : 中证红利（价格指数）
   - H11006.csv : 中证国债全收益（空仓吃息基准）
   - NDX.csv    : 纳斯达克100指数
+  - 518880.csv : 华安黄金ETF（人民币计价，追踪国内实盘金价含汇率与费率）
 
 设计原则：
   1. 历史数据入库 + 增量拉取最近 90 天合并去重，极大降低限流概率；
@@ -304,6 +305,83 @@ def fetch_ndx(start_ymd: str, full: bool = False) -> pd.DataFrame:
     raise RuntimeError("纳斯达克100 (NDX) 全部数据源拉取失败")
 
 
+# ─── 黄金：华安黄金ETF 518880（新浪 sh518880 + 腾讯 + Yahoo 518880.SS）────────
+def fetch_gold_etf(start_ymd: str, full: bool = False) -> pd.DataFrame:
+    end_ymd = (datetime.utcnow() + timedelta(hours=8)).strftime("%Y-%m-%d")
+
+    # 1. 主源：新浪财经日线（沪市 ETF 收盘即更新，国内/海外直连均稳定，保留 3 位小数）
+    datalen = 4000 if full else 120
+    url_sina = (
+        f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/"
+        f"CN_MarketData.getKLineData?symbol=sh518880&scale=240&ma=no&datalen={datalen}"
+    )
+    for attempt in range(2):
+        try:
+            r = requests.get(
+                url_sina,
+                headers={"User-Agent": UA, "Referer": "https://finance.sina.com.cn/"},
+                timeout=15,
+            )
+            if r.status_code == 200 and r.text.strip().startswith("["):
+                arr = r.json()
+                rows = [{"date": x["day"][:10], "close": round(float(x["close"]), 3)} for x in arr if x.get("close")]
+                if rows:
+                    return pd.DataFrame(rows).drop_duplicates("date").sort_values("date").reset_index(drop=True)
+        except Exception:
+            pass
+        time.sleep(0.8)
+
+    # 2. 备源1：腾讯财经日线
+    try:
+        rows = []
+        if full:
+            cur_y = datetime.now().year
+            for y in range(2013, cur_y + 1, 2):
+                s, e = f"{y}-01-01", f"{min(y + 1, cur_y)}-12-31"
+                u = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh518880,day,{s},{e},640,qfq"
+                r = requests.get(u, headers={"User-Agent": UA}, timeout=15)
+                if r.status_code == 200 and r.text.strip().startswith("{"):
+                    node = (r.json().get("data") or {}).get("sh518880") or {}
+                    kl = node.get("qfqday") or node.get("day") or []
+                    for item in kl:
+                        rows.append({"date": item[0][:10], "close": round(float(item[2]), 3)})
+                time.sleep(0.15)
+        else:
+            u = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh518880,day,{start_ymd},{end_ymd},320,qfq"
+            r = requests.get(u, headers={"User-Agent": UA}, timeout=15)
+            if r.status_code == 200 and r.text.strip().startswith("{"):
+                node = (r.json().get("data") or {}).get("sh518880") or {}
+                kl = node.get("qfqday") or node.get("day") or []
+                for item in kl:
+                    rows.append({"date": item[0][:10], "close": round(float(item[2]), 3)})
+        if rows:
+            return pd.DataFrame(rows).drop_duplicates("date").sort_values("date").reset_index(drop=True)
+    except Exception:
+        pass
+
+    # 3. 备源2：Yahoo Finance (518880.SS，在 GitHub Actions 海外机房原生直通)
+    try:
+        rng = "max" if full else "6mo"
+        url_yf = f"https://query1.finance.yahoo.com/v8/finance/chart/518880.SS?range={rng}&interval=1d"
+        r = requests.get(url_yf, headers={"User-Agent": UA}, timeout=10)
+        if r.status_code == 200 and r.text.strip().startswith("{"):
+            res = ((r.json().get("chart") or {}).get("result") or [None])[0]
+            if res:
+                ts = res.get("timestamp") or []
+                closes = (((res.get("indicators") or {}).get("quote") or [{}])[0]).get("close") or []
+                rows = []
+                for t, c in zip(ts, closes):
+                    if c is not None and np.isfinite(c) and c > 0:
+                        dt = datetime.utcfromtimestamp(t).strftime("%Y-%m-%d")
+                        rows.append({"date": dt, "close": round(float(c), 3)})
+                if rows:
+                    return pd.DataFrame(rows).drop_duplicates("date").sort_values("date").reset_index(drop=True)
+    except Exception:
+        pass
+
+    raise RuntimeError("华安黄金ETF (518880) 全部数据源拉取失败")
+
+
 def update_all(full: bool = False, allow_partial: bool = False):
     now_bj = datetime.utcnow() + timedelta(hours=8)
     inc_start_ymd = (now_bj - timedelta(days=90)).strftime("%Y-%m-%d")
@@ -317,6 +395,7 @@ def update_all(full: bool = False, allow_partial: bool = False):
         ("000688", False, lambda: fetch_csindex("000688", "20191231" if full else inc_start_compact)),
         ("000922", False, lambda: fetch_csindex("000922", "20100104" if full else inc_start_compact)),
         ("H11006", False, lambda: fetch_csindex("H11006", "20100104" if full else inc_start_compact)),
+        ("518880", False, lambda: fetch_gold_etf("2013-07-29" if full else inc_start_ymd, full=full)),
         ("NDX", False, lambda: fetch_ndx("2015-01-01" if full else inc_start_ymd, full=full)),
     ]
 
@@ -336,6 +415,8 @@ def update_all(full: bool = False, allow_partial: bool = False):
                     new_df = fetch_csindex(code, "20100104")
                 elif code == "000688":
                     new_df = fetch_csindex(code, "20191231")
+                elif code == "518880":
+                    new_df = fetch_gold_etf("2013-07-29", full=True)
                 else:
                     new_df = fetch_ndx("2015-01-01", full=True)
             else:
@@ -346,7 +427,8 @@ def update_all(full: bool = False, allow_partial: bool = False):
             last_dt = merged["date"].iloc[-1]
             last_val = merged["close"].iloc[-1]
             latest_dates[code] = last_dt
-            print(f"[OK] {code:6s}: {len(merged):4d} rows | {merged['date'].iloc[0]} ~ {last_dt} (close={last_val:.2f})")
+            fmt = f"{last_val:.3f}" if code == "518880" else f"{last_val:.2f}"
+            print(f"[OK] {code:6s}: {len(merged):4d} rows | {merged['date'].iloc[0]} ~ {last_dt} (close={fmt})")
         except Exception as e:
             print(f"[WARN] {code:6s} 更新失败: {e}")
             if len(old_df) > 0:

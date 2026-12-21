@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 静态交互看板生成器（零外部 CDN 依赖，毫秒级加载）
-读取 data/*.csv，计算「1 主灯 + 2 副灯 + 波动减速阀」实时信号与 13 年全收益因果回测，
+读取 data/*.csv，计算「1 主灯 + 3 副灯 + 五层配额总览 + 波动减速阀」实时信号与 12.5 年全收益因果回测，
 生成：
   - public/index.html   : 手机/桌面自适应单文件看板（内嵌原生 HTML5 Canvas 交互图表，零外部依赖）
   - public/signals.json : 结构化最新信号快照（便于扩展飞书/微信推送）
@@ -65,39 +65,49 @@ def _calc_metrics(nav: pd.Series, dates: pd.Series, rf: float = 0.025, cash_rati
 
 def run_backtest(df: pd.DataFrame) -> dict:
     """
-    严格因果回测（2013-12-19 至最新收盘，T日收盘信号 -> T+1日生效，单边交易成本 0.15%）：
-    对比 4 条全收益净值曲线：
-      1. 稳健双引擎：50% 红利低波全收益 + 50% 创业板/国债空仓狙击（每年首交易日再平衡一次）
-      2. 单引擎·双创空仓狙击：去漂移 B1250 主灯驱动，绿灯12周分批入场、红灯12周分批离场、空仓全额买中证国债全收益(H11006)
-      3. 纯红利低波全收益 (H20269)
-      4. 纯创业板全收益 (399606)
+    严格因果回测（2014-07-01 至最新收盘，五层资产全部实盘同台，T日收盘信号 -> T+1日生效，单边交易成本 0.15%）：
+    对比 6 条净值曲线：
+      1. 五层稳健组合：30% 红利两档 + 30% 双创空仓狙击 + 15% 纳指100 + 10% 黄金518880 + 15% 国债安全垫（年再平衡）
+      2. 单引擎·双创空仓狙击：纯去漂移 B1250 主灯驱动，绿灯12周分批入场、红灯12周分批离场、空仓全额买中证国债全收益(H11006)
+      3. 纯红利低波全收益长持 (H20269)
+      4. 纯华安黄金ETF人民币净值 (518880)
+      5. 旧四层双引擎：50% 红利低波全收益 + 50% 双创/国债空仓狙击（年再平衡，默认折叠）
+      6. 纯创业板全收益长持 (399606)
     """
-    bt = df[df["date"] >= "2013-12-19"].copy().reset_index(drop=True)
+    bt = df[df["date"] >= "2014-07-01"].copy().reset_index(drop=True)
     bt["h11006"] = bt["h11006"].ffill().bfill()
+    bt["ndx"] = bt["ndx"].ffill().bfill()
+    bt["gold"] = bt["gold"].ffill().bfill()
 
     ret_cyb = bt["cyb_tr"].pct_change().fillna(0.0).values
     ret_hldb = bt["hldb_tr"].pct_change().fillna(0.0).values
     ret_bond = bt["h11006"].pct_change().fillna(0.0).values
+    ret_ndx = bt["ndx"].pct_change().fillna(0.0).values
+    ret_gold = bt["gold"].pct_change().fillna(0.0).values
+    ret_kc = bt["kc50"].pct_change().fillna(0.0).values
     b1250 = bt["b1250"].values
-    rp = bt["ratio_p"].values
+    hb250 = bt["hldb_tr_b250"].values
     mb60 = bt["cyb_m_b60_daily"].values
     dates = bt["date"]
 
     n = len(bt)
-    w_cyb = np.zeros(n, dtype=float)  # 狙击仓内创业板权重（剩余 1-w 在国债全收益）
+    w_cyb = np.zeros(n, dtype=float)  # 狙击仓内双创权重（剩余 1-w 在国债全收益）
     nav_sniper = np.ones(n, dtype=float)
     nav_cyb = np.ones(n, dtype=float)
     nav_hldb = np.ones(n, dtype=float)
+    nav_gold = np.ones(n, dtype=float)
+    sniper_rets = np.zeros(n, dtype=float)
+    div_two_rets = np.zeros(n, dtype=float)
 
     fee = 0.0015  # 单边 0.15%（含申赎/冲击）
     cur_w = 0.0   # 初始在国债空仓区等待买点
     state_in_buy = False
     state_in_sell = False
+    cur_wd = 1.0  # 红利两档阶梯止盈仓位
 
     for i in range(1, n):
         # T-1 收盘信号决定 T 日目标权重（每周逢 5 个交易日执行 1/12 份，模拟真实周定投节奏）
         sig_b = b1250[i - 1]
-        sig_rp = rp[i - 1]
         sig_mb = mb60[i - 1]
 
         new_w = cur_w
@@ -130,10 +140,23 @@ def run_backtest(df: pd.DataFrame) -> dict:
         cur_w = new_w
         w_cyb[i] = cur_w
 
-        day_ret = cur_w * ret_cyb[i] + (1.0 - cur_w) * ret_bond[i] - turnover * fee
+        # 2020-02 后科创50 有实盘数据时，双创桶按 50% 创业板 + 50% 科创50 等权计入
+        eq_ret = (0.5 * ret_cyb[i] + 0.5 * ret_kc[i]) if (dates.iloc[i] >= pd.Timestamp("2020-02-01") and pd.notna(bt["kc50"].iloc[i])) else ret_cyb[i]
+        day_ret = cur_w * eq_ret + (1.0 - cur_w) * ret_bond[i] - turnover * fee
+        sniper_rets[i] = day_ret
         nav_sniper[i] = nav_sniper[i - 1] * (1.0 + day_ret)
         nav_cyb[i] = nav_cyb[i - 1] * (1.0 + ret_cyb[i])
         nav_hldb[i] = nav_hldb[i - 1] * (1.0 + ret_hldb[i])
+        nav_gold[i] = nav_gold[i - 1] * (1.0 + ret_gold[i])
+
+        # 红利低波两档阶梯止盈：>+10% 留 75% / >+15% 留 50% | <+2% 接回 75% / <-3% 接回 100%
+        hb = hb250[i - 1]
+        if np.isfinite(hb):
+            new_wd = 0.50 if hb > 15.0 else (min(cur_wd, 0.75) if hb > 10.0 else (1.0 if hb < -3.0 else (max(cur_wd, 0.75) if hb < 2.0 else cur_wd)))
+        else:
+            new_wd = cur_wd
+        div_two_rets[i] = new_wd * ret_hldb[i] + (1.0 - new_wd) * ret_bond[i] - abs(new_wd - cur_wd) * fee
+        cur_wd = new_wd
 
     # 稳健双引擎：50% 红利低波全收益 + 50% 双创/国债空仓狙击（每年首交易日再平衡至 50/50）
     nav_combo = np.ones(n, dtype=float)
@@ -142,8 +165,7 @@ def run_backtest(df: pd.DataFrame) -> dict:
     years_arr = dates.dt.year.values
     for i in range(1, n):
         sleeve_h *= (1.0 + ret_hldb[i])
-        s_ret = nav_sniper[i] / nav_sniper[i - 1] - 1.0
-        sleeve_s *= (1.0 + s_ret)
+        sleeve_s *= (1.0 + sniper_rets[i])
         total_v = sleeve_h + sleeve_s
         if years_arr[i] != years_arr[i - 1]:
             delta = abs(sleeve_h - total_v * 0.5)
@@ -152,22 +174,44 @@ def run_backtest(df: pd.DataFrame) -> dict:
             sleeve_s = total_v * 0.5
         nav_combo[i] = total_v
 
+    # 五层稳健组合：30% 红利两档 + 30% 双创空仓狙击 + 15% 纳指100 + 10% 黄金518880 + 15% 国债安全垫（年再平衡）
+    wts5 = np.array([0.30, 0.30, 0.15, 0.10, 0.15], dtype=float)
+    vals5 = wts5.copy()
+    nav_five = np.ones(n, dtype=float)
+    for i in range(1, n):
+        vals5[0] *= (1.0 + div_two_rets[i])
+        vals5[1] *= (1.0 + sniper_rets[i])
+        vals5[2] *= (1.0 + ret_ndx[i])
+        vals5[3] *= (1.0 + ret_gold[i])
+        vals5[4] *= (1.0 + ret_bond[i])
+        tv = float(vals5.sum())
+        if years_arr[i] != years_arr[i - 1]:
+            tgt = wts5 * tv
+            tv -= float(np.abs(vals5 - tgt).sum()) * 0.5 * fee
+            vals5 = wts5 * tv
+        nav_five[i] = tv
+
     avg_cash_sniper = float(np.mean(1.0 - w_cyb))
     avg_cash_combo = avg_cash_sniper * 0.5
+    avg_cash_five = 0.15 + avg_cash_sniper * 0.30
 
     return {
         "start_date": dates.iloc[0].strftime("%Y-%m-%d"),
         "end_date": dates.iloc[-1].strftime("%Y-%m-%d"),
         "dates": [d.strftime("%Y-%m-%d") for d in dates],
+        "five": [round(float(x), 4) for x in nav_five],
         "combo": [round(float(x), 4) for x in nav_combo],
         "sniper": [round(float(x), 4) for x in nav_sniper],
         "hldb": [round(float(x), 4) for x in nav_hldb],
+        "gold": [round(float(x), 4) for x in nav_gold],
         "cyb": [round(float(x), 4) for x in nav_cyb],
         "sniper_weight": [round(float(x) * 100.0, 1) for x in w_cyb],
         "stats": [
-            {"key": "combo", "name": "稳健双引擎（50%红利 + 50%双创空仓狙击）", "color": "#2563EB", **_calc_metrics(pd.Series(nav_combo), dates, cash_ratio=avg_cash_combo)},
+            {"key": "five", "name": "五层稳健组合（30红/30双创/15纳指/10金/15短债）", "color": "#2563EB", **_calc_metrics(pd.Series(nav_five), dates, cash_ratio=avg_cash_five)},
+            {"key": "combo", "name": "旧双引擎（50%红利 + 50%双创空仓狙击）", "color": "#6366F1", **_calc_metrics(pd.Series(nav_combo), dates, cash_ratio=avg_cash_combo)},
             {"key": "sniper", "name": "单引擎 · 双创/国债空仓狙击（B1250）", "color": "#059669", **_calc_metrics(pd.Series(nav_sniper), dates, cash_ratio=avg_cash_sniper)},
             {"key": "hldb", "name": "纯红利低波全收益长持（H20269）", "color": "#D97706", **_calc_metrics(pd.Series(nav_hldb), dates, cash_ratio=0.0)},
+            {"key": "gold", "name": "纯华安黄金ETF人民币净值（518880）", "color": "#CA8A04", **_calc_metrics(pd.Series(nav_gold), dates, cash_ratio=0.0)},
             {"key": "cyb", "name": "纯创业板全收益长持（399606）", "color": "#EF4444", **_calc_metrics(pd.Series(nav_cyb), dates, cash_ratio=0.0)},
         ],
     }
@@ -278,6 +322,68 @@ def evaluate_ndx_light(b60: float, b250: float) -> dict:
     }
 
 
+def evaluate_gold_light(b60: float, b250: float, dd_ath: float) -> dict:
+    if b250 > 20.0:
+        return {
+            "code": "YELLOW",
+            "tone": "yellow",
+            "badge": "🟡 过热防踩踏",
+            "headline": "黄金（518880）高于年线 20% 以上进入情绪过热区，停止新增定投；若持仓占比超总资产 12% 或 B250 > +30%，建议分 2 周将超出部分落袋转短债。",
+        }
+    if b60 < -3.0 or b250 < 0.0:
+        extra = f"（距历史高点已回撤 {dd_ath:.1f}%，注意分批建仓、切勿一把梭）" if dd_ath < -15.0 else ""
+        return {
+            "code": "GREEN",
+            "tone": "green",
+            "badge": "🟢 回调便宜区",
+            "headline": f"黄金（518880）位于季线下方或年线以下便宜区，可分批定投建立 5%~10% 抗通胀底仓{extra}，打满上限即止。",
+        }
+    return {
+        "code": "GREY",
+        "tone": "grey",
+        "badge": "⚪ 正常持有区",
+        "headline": "黄金（518880）处于温和常态区间（B250 介于 0% ~ +20%），保持 5%~10% 底仓防信用稀释，不额外追高。",
+    }
+
+
+def _short_action_main(code: str) -> str:
+    if code == "RED":
+        return "12周等额全卖回短债"
+    if code == "DEEP_GREEN":
+        return "周定投翻倍 2/12 份"
+    if code == "GREEN":
+        return "每周定投 1/12 份"
+    if code == "GREY_PAUSE":
+        return "暂停加仓，已有份额持有"
+    return "不动，空仓躺短债等 <-30%"
+
+
+def _short_action_div(code: str) -> str:
+    if code == "RED":
+        return "分2~3周减至 30%~50% 底仓"
+    if code == "YELLOW":
+        return "分2周先减 25%~30% 转短债"
+    if code == "GREEN":
+        return "分2~4周补回 30% 满仓"
+    return "满仓躺平吃 ~5% 股息"
+
+
+def _short_action_ndx(code: str) -> str:
+    if code == "YELLOW":
+        return "暂停新增定投，老仓持有"
+    if code == "GREEN":
+        return "回调舒适区，坚持定投至 15%"
+    return "按原节奏稳步定投至 15%"
+
+
+def _short_action_gold(code: str) -> str:
+    if code == "YELLOW":
+        return "停投；超 12% 部分落袋转短债"
+    if code == "GREEN":
+        return "分批定投建至 10% 上限即止"
+    return "底仓不动防通胀，不追高"
+
+
 def build_payload() -> dict:
     cyb_p = _read_csv("399006").rename(columns={"close": "cyb_p"})
     cyb_tr = _read_csv("399606").rename(columns={"close": "cyb_tr"})
@@ -286,6 +392,7 @@ def build_payload() -> dict:
     kc50 = _read_csv("000688").rename(columns={"close": "kc50"})
     csidiv = _read_csv("000922").rename(columns={"close": "csidiv"})
     h11006 = _read_csv("H11006").rename(columns={"close": "h11006"})
+    gold = _read_csv("518880").rename(columns={"close": "gold"})
     ndx = _read_csv("NDX").rename(columns={"close": "ndx"})
 
     df = (
@@ -295,6 +402,8 @@ def build_payload() -> dict:
         .merge(kc50, on="date", how="left")
         .merge(csidiv, on="date", how="left")
         .merge(h11006, on="date", how="left")
+        .merge(gold, on="date", how="left")
+        .merge(ndx, on="date", how="left")
         .sort_values("date")
         .reset_index(drop=True)
     )
@@ -311,6 +420,23 @@ def build_payload() -> dict:
     df["hldb_tr_b60"] = (df["hldb_tr"] / df["hldb_tr_ma60"] - 1.0) * 100.0
     df["hldb_tr_b250"] = (df["hldb_tr"] / df["hldb_tr_ma250"] - 1.0) * 100.0
     df["hldb_tr_1y"] = (df["hldb_tr"] / df["hldb_tr"].shift(244) - 1.0) * 100.0
+
+    # 黄金 518880 指标（先基于自身交易序列计算再左连接，避免假日停牌污染均线）
+    gold["ma60"] = gold["gold"].rolling(60).mean()
+    gold["ma250"] = gold["gold"].rolling(250).mean()
+    gold["b60"] = (gold["gold"] / gold["ma60"] - 1.0) * 100.0
+    gold["b250"] = (gold["gold"] / gold["ma250"] - 1.0) * 100.0
+    gold["ret_1y"] = (gold["gold"] / gold["gold"].shift(244) - 1.0) * 100.0
+    gold["dd_ath"] = (gold["gold"] / gold["gold"].cummax() - 1.0) * 100.0
+    gold_last = gold.iloc[-1]
+    gold_prev = gold.iloc[-2]
+    df = df.merge(
+        gold[["date", "ma60", "ma250", "b60", "b250"]].rename(
+            columns={"ma60": "gold_ma60", "ma250": "gold_ma250", "b60": "gold_b60", "b250": "gold_b250"}
+        ),
+        on="date",
+        how="left",
+    )
 
     df["cyb_vol20"] = df["cyb_tr"].pct_change().rolling(20).std() * np.sqrt(244.0) * 100.0
     df["kc50_vol20"] = df["kc50"].pct_change().rolling(20).std() * np.sqrt(244.0) * 100.0
@@ -347,6 +473,7 @@ def build_payload() -> dict:
     main_light = evaluate_main_light(float(last["b1250"]), float(last["ratio_p"]), cyb_m_b60_now)
     div_light = evaluate_dividend_light(float(last["hldb_tr_b60"]), float(last["hldb_tr_b250"]), float(last["ratio_p"]))
     ndx_light = evaluate_ndx_light(float(ndx_last["b60"]), float(ndx_last["b250"]))
+    gold_light = evaluate_gold_light(float(gold_last["b60"]), float(gold_last["b250"]), float(gold_last["dd_ath"]))
 
     cyb_v20 = float(last["cyb_vol20"])
     kc50_v20 = float(last["kc50_vol20"]) if pd.notna(last["kc50_vol20"]) else 0.0
@@ -367,12 +494,73 @@ def build_payload() -> dict:
             "kc50_chg": round((float(r["kc50"]) / float(p["kc50"]) - 1.0) * 100.0, 2) if pd.notna(r["kc50"]) and pd.notna(p["kc50"]) else None,
             "hldb_tr": round(float(r["hldb_tr"]), 2),
             "hldb_chg": round((float(r["hldb_tr"]) / float(p["hldb_tr"]) - 1.0) * 100.0, 2),
+            "gold": round(float(r["gold"]), 3) if pd.notna(r["gold"]) else None,
+            "gold_b250": round(float(r["gold_b250"]), 2) if pd.notna(r["gold_b250"]) else None,
             "rp": round(float(r["ratio_p"]), 4),
             "b1250": round(float(r["b1250"]), 2),
             "hldb_b250": round(float(r["hldb_tr_b250"]), 2),
             "tone": ml["tone"],
             "short": ml["short"],
         })
+
+    # 五层配额 & 行动总览表（保持极简清晰，直接对应页面五层总览卡）
+    layers_guide = [
+        {
+            "name": "① 双创狙击",
+            "symbol": "创业板 399006 + 科创50（各半）",
+            "quota": "30%",
+            "quota_note": "稳健 30%～35%",
+            "tone": main_light["tone"],
+            "light": main_light["short"],
+            "when_buy": "B1250 < -30% 分12周买（<-40% 翻倍）",
+            "when_sell": "B1250 > +30% 分12周清至 0%",
+            "action": _short_action_main(main_light["code"]),
+        },
+        {
+            "name": "② 红利低波",
+            "symbol": "H20269 全收益（压舱底薪）",
+            "quota": "30%",
+            "quota_note": "稳健 30%～35%",
+            "tone": div_light["tone"],
+            "light": div_light["badge"],
+            "when_buy": "B250 < -3% 或 B60 < -3% 补回满仓",
+            "when_sell": ">+10% 卖25%~30%；>+15% 留30%~50%底仓",
+            "action": _short_action_div(div_light["code"]),
+        },
+        {
+            "name": "③ 纳指 100",
+            "symbol": "NDX（全球 AI 成长）",
+            "quota": "15%",
+            "quota_note": "稳健 15%～20%",
+            "tone": ndx_light["tone"],
+            "light": ndx_light["badge"],
+            "when_buy": "B60 < 0% 或 B250 < +5% 舒适定投",
+            "when_sell": "B250 > +25% 停投；年底超25%再平衡",
+            "action": _short_action_ndx(ndx_light["code"]),
+        },
+        {
+            "name": "④ 黄金 ETF",
+            "symbol": "518880 人民币（防通胀/债信稀释）",
+            "quota": "10%",
+            "quota_note": "建议 5%～10%",
+            "tone": gold_light["tone"],
+            "light": gold_light["badge"],
+            "when_buy": "B60 < -3% 或 B250 < 0% 分批建至上限",
+            "when_sell": "B250 > +20% 停投；占比>12%或>+30%落袋",
+            "action": _short_action_gold(gold_light["code"]),
+        },
+        {
+            "name": "⑤ 短债安全垫",
+            "symbol": "1~3年短债 / 同业存单 A 类",
+            "quota": "15%",
+            "quota_note": "常备 10%～15%+",
+            "tone": "grey",
+            "light": "常备蓄水",
+            "when_buy": "空仓双创 / 减仓 / 月结余自动暂存",
+            "when_sell": "仅按绿灯信号或红利 <-6% 深坑动用",
+            "action": "远离 30Y 超长债，稳吃短端息",
+        },
+    ]
 
     # 图表时间序列（从 2011-06-01 起，b1250 已有满 1 年最小窗口，保证曲线干净）
     chart_df = df[df["date"] >= "2011-06-01"].copy().reset_index(drop=True)
@@ -384,6 +572,7 @@ def build_payload() -> dict:
         "updated_at_bj": now_bj,
         "trade_date": last["date"].strftime("%Y-%m-%d"),
         "ndx_trade_date": ndx_last["date"].strftime("%Y-%m-%d"),
+        "gold_trade_date": gold_last["date"].strftime("%Y-%m-%d"),
         "main_light": main_light,
         "vol_brake": {
             "active": high_vol,
@@ -413,6 +602,16 @@ def build_payload() -> dict:
             "b250": round(float(ndx_last["b250"]), 2),
             "ret_1y": round(float(ndx_last["ret_1y"]), 2),
         },
+        "gold_light": {
+            **gold_light,
+            "close": round(float(gold_last["gold"]), 3),
+            "chg": round((float(gold_last["gold"]) / float(gold_prev["gold"]) - 1.0) * 100.0, 2),
+            "b60": round(float(gold_last["b60"]), 2),
+            "b250": round(float(gold_last["b250"]), 2),
+            "ret_1y": round(float(gold_last["ret_1y"]), 2),
+            "dd_ath": round(float(gold_last["dd_ath"]), 1),
+        },
+        "layers": layers_guide,
         "metrics": {
             "b1250": round(float(last["b1250"]), 2),
             "b1250_pct_all": round(b1250_pct_all, 1),
@@ -441,6 +640,10 @@ def build_payload() -> dict:
         "hldb_ma60": _round_list(chart_df["hldb_tr_ma60"], 1),
         "hldb_ma250": _round_list(chart_df["hldb_tr_ma250"], 1),
         "hldb_b250": _round_list(chart_df["hldb_tr_b250"], 2),
+        "gold": _round_list(chart_df["gold"], 3),
+        "gold_ma60": _round_list(chart_df["gold_ma60"], 3),
+        "gold_ma250": _round_list(chart_df["gold_ma250"], 3),
+        "gold_b250": _round_list(chart_df["gold_b250"], 2),
     }
 
     return {"snapshot": snapshot, "series": series_payload, "backtest": bt_data}
@@ -451,8 +654,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-<title>双创 × 红利低波 · 红绿灯决策看板</title>
-<meta name="description" content="去漂移全收益比值 BIAS1250 + 红利低波全收益 + 纳指100 三维红绿灯每日自动更新看板" />
+<title>五层配置 × 红绿灯决策看板</title>
+<meta name="description" content="去漂移全收益比值 BIAS1250 + 红利全收益 + 纳指100 + 黄金ETF(518880) + 短债安全垫 五层每日自动更新看板" />
 <style>
 :root {
   --bg: #f3f5f9;
@@ -625,17 +828,37 @@ body {
 .up { color: var(--red); }
 .dn { color: var(--green); }
 
-/* Two Sub-lights */
+/* Three Sub-lights */
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; }
-.grid-2 .card { margin-bottom: 0; }
-.sub-desc { font-size: 13.5px; color: var(--text-2); margin: 10px 0 14px; line-height: 1.55; }
-.mini-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px; }
+.grid-2 .card, .grid-3 .card { margin-bottom: 0; display: flex; flex-direction: column; }
+.grid-3 .card { padding: 17px; }
+.sub-desc { font-size: 13px; color: var(--text-2); margin: 10px 0 12px; line-height: 1.55; flex: 1; }
+.mini-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .mini-stat {
   background: var(--surface-soft); border: 1px solid var(--border);
   border-radius: 10px; padding: 8px 10px;
 }
 .mini-stat .k { font-size: 11px; color: var(--text-3); }
-.mini-stat .v { font-size: 15px; font-weight: 800; margin-top: 2px; }
+.mini-stat .v { font-size: 14.5px; font-weight: 800; margin-top: 2px; }
+.quota-foot {
+  margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--border);
+  font-size: 12px; color: var(--text-2); display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.quota-tag {
+  font-weight: 700; color: var(--blue); background: var(--blue-soft);
+  padding: 2px 8px; border-radius: 6px; font-size: 11.5px; white-space: nowrap;
+}
+.layers-table td:nth-child(4), .layers-table td:nth-child(5), .layers-table td:nth-child(6) {
+  text-align: left; white-space: normal; min-width: 140px; font-size: 12.5px; color: var(--text-2);
+}
+.layers-table th:nth-child(4), .layers-table th:nth-child(5), .layers-table th:nth-child(6) { text-align: left; }
+.layers-table td:nth-child(2), .layers-table td:nth-child(3),
+.layers-table th:nth-child(2), .layers-table th:nth-child(3) { text-align: center; }
+.layers-note {
+  margin-top: 10px; font-size: 12px; color: var(--text-3);
+  background: var(--surface-soft); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px;
+}
 
 /* Chart controls & Canvas */
 .seg-group { display: inline-flex; background: var(--surface-soft); border: 1px solid var(--border); border-radius: 10px; padding: 3px; gap: 2px; flex-wrap: wrap; }
@@ -676,7 +899,7 @@ details.rules summary {
 }
 details.rules summary::-webkit-details-marker { display: none; }
 details.rules[open] summary { margin-bottom: 14px; }
-.rule-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.rule-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .rule-box {
   background: var(--surface-soft); border: 1px solid var(--border);
   border-radius: 12px; padding: 13px; font-size: 12.5px; color: var(--text-2);
@@ -690,10 +913,10 @@ footer {
 }
 footer a { color: var(--blue); text-decoration: none; }
 
-@media (max-width: 900px) {
+@media (max-width: 960px) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kpi-grid .kpi:last-child { grid-column: span 2; }
-  .grid-2, .rule-list { grid-template-columns: 1fr; }
+  .grid-2, .grid-3, .rule-list { grid-template-columns: 1fr; }
   .mini-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .chart-box { height: 270px; }
   .chart-box.tall { height: 290px; }
@@ -706,8 +929,8 @@ footer a { color: var(--blue); text-decoration: none; }
     <div class="brand">
       <div class="brand-dot">灯</div>
       <div>
-        <h1>双创 × 红利低波 · 红绿灯决策看板</h1>
-        <div class="brand-sub">去漂移全收益 BIAS<sub>1250</sub> + 红利全收益 + 纳指100 · 每交易日自动更新</div>
+        <h1>五层配置 × 红绿灯决策看板</h1>
+        <div class="brand-sub">双创 BIAS<sub>1250</sub> · 红利全收益 · 纳指100 · 黄金ETF(518880) · 短债安全垫</div>
       </div>
     </div>
     <div class="topbar-right">
@@ -721,7 +944,7 @@ footer a { color: var(--blue); text-decoration: none; }
   <section class="card hero" id="hero-card">
     <div class="hero-top">
       <div>
-        <div class="card-subtitle" style="margin-bottom:6px">主灯 · 双创狙击红绿灯（创业板指 / 科创50 ↔ 短债空仓区）</div>
+        <div class="card-subtitle" style="margin-bottom:6px">主灯 · ① 双创狙击红绿灯（目标配额 30% · 创板/科创各半 ↔ 空仓躺短债）</div>
         <div class="pill" id="main-pill">--</div>
       </div>
       <div class="card-subtitle num" id="main-meta" style="text-align:right">--</div>
@@ -753,26 +976,68 @@ footer a { color: var(--blue); text-decoration: none; }
     <div class="kpi-grid num" id="main-kpis"></div>
   </section>
 
-  <!-- 2. 两盏副灯 -->
-  <section class="grid-2">
+  <!-- 2. 三盏副灯（红利 + 纳指 + 黄金） -->
+  <section class="grid-3">
     <div class="card">
-      <div class="card-title-row">
-        <h2 class="card-title">副灯一 · 红利底仓灯（两档止盈）</h2>
+      <div class="card-title-row" style="margin-bottom:6px">
+        <h2 class="card-title" style="font-size:15px">② 红利底仓灯</h2>
         <span class="pill pill-sm" id="div-pill">--</span>
       </div>
-      <div class="card-subtitle">锚定中证红利低波全收益（H20269），免疫夏季除息假跌</div>
+      <div class="card-subtitle">H20269 全收益 · 免疫夏季除息假跌</div>
       <div class="sub-desc" id="div-desc">--</div>
       <div class="mini-stats num" id="div-stats"></div>
+      <div class="quota-foot"><span class="quota-tag">配额 30%</span><span id="div-action">--</span></div>
     </div>
 
     <div class="card">
-      <div class="card-title-row">
-        <h2 class="card-title">副灯二 · 纳指 100 定投温度灯</h2>
+      <div class="card-title-row" style="margin-bottom:6px">
+        <h2 class="card-title" style="font-size:15px">③ 纳指 100 温度灯</h2>
         <span class="pill pill-sm" id="ndx-pill">--</span>
       </div>
-      <div class="card-subtitle num" id="ndx-sub">纳斯达克100指数（NDX）</div>
+      <div class="card-subtitle num" id="ndx-sub">纳斯达克100（NDX）</div>
       <div class="sub-desc" id="ndx-desc">--</div>
       <div class="mini-stats num" id="ndx-stats"></div>
+      <div class="quota-foot"><span class="quota-tag">配额 15%</span><span id="ndx-action">--</span></div>
+    </div>
+
+    <div class="card">
+      <div class="card-title-row" style="margin-bottom:6px">
+        <h2 class="card-title" style="font-size:15px">④ 黄金抗通胀灯</h2>
+        <span class="pill pill-sm" id="gold-pill">--</span>
+      </div>
+      <div class="card-subtitle num" id="gold-sub">华安黄金ETF（518880 · 人民币）</div>
+      <div class="sub-desc" id="gold-desc">--</div>
+      <div class="mini-stats num" id="gold-stats"></div>
+      <div class="quota-foot"><span class="quota-tag">配额 10%</span><span id="gold-action">--</span></div>
+    </div>
+  </section>
+
+  <!-- 2.5 五层总览：配额 & 何时行动 -->
+  <section class="card">
+    <div class="card-title-row">
+      <div>
+        <h2 class="card-title">🧭 五层总览 · 配额 &amp; 何时行动</h2>
+        <div class="card-subtitle">只管这 5 层就够用，防乱、不加杠杆，空仓资金自动停在 ⑤ 短债安全垫</div>
+      </div>
+      <span class="chip num">目标合计 <strong>100%</strong></span>
+    </div>
+    <div class="table-wrap">
+      <table class="layers-table num">
+        <thead>
+          <tr>
+            <th>层级 / 标的</th>
+            <th>目标配额</th>
+            <th>当前灯色</th>
+            <th>何时买 / 加</th>
+            <th>何时卖 / 减</th>
+            <th>当前动作</th>
+          </tr>
+        </thead>
+        <tbody id="layers-tbody"></tbody>
+      </table>
+    </div>
+    <div class="layers-note">
+      💡 执行纪律：<strong>先配满 ①~⑤ 桶位比例上限，再严格按灯色行动</strong>；每月工资结余先流入 <strong>⑤ 短债安全垫</strong>，每年底检查一次总比例再平衡（如黄金涨超 12% 或纳指涨超 25% 则把超出部分挪回短债/红利）。
     </div>
   </section>
 
@@ -803,17 +1068,21 @@ footer a { color: var(--blue); text-decoration: none; }
     </div>
   </section>
 
-  <!-- 5. 图表二：红利低波全收益过热/打折雷达 -->
+  <!-- 5. 图表二：红利 & 黄金温度雷达（二合一保持页面精简） -->
   <section class="card">
     <div class="card-title-row">
       <div>
-        <h2 class="card-title">🛡️ 红利低波全收益（H20269）买点与过热雷达</h2>
-        <div class="card-subtitle">绿线 -3% 下方为打折买点；黄线 +10% 进入偏热轻减区（先减 20%~25%）；红线 +15% 为极端过热重减区（累计减至 50%）</div>
+        <h2 class="card-title" id="c2-title">🛡️ 红利低波全收益（H20269）买点与过热雷达</h2>
+        <div class="card-subtitle" id="c2-sub">绿线 -3% 下方为打折买点；黄线 +10% 偏热轻减（减 25%~30%）；红线 +15% 极端过热重减（留 30%~50% 底仓）</div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <div class="seg-group" id="c2-asset">
+          <button class="seg-btn active" data-val="hldb">红利 H20269</button>
+          <button class="seg-btn" data-val="gold">黄金 518880</button>
+        </div>
         <div class="seg-group" id="c2-metric">
           <button class="seg-btn active" data-val="b250">年线乖离 B250</button>
-          <button class="seg-btn" data-val="price">全收益净值 & 均线</button>
+          <button class="seg-btn" data-val="price">净值 &amp; 均线</button>
         </div>
         <div class="seg-group" id="c2-range">
           <button class="seg-btn" data-val="250">1Y</button>
@@ -879,6 +1148,7 @@ footer a { color: var(--blue); text-decoration: none; }
             <th>创业板指</th>
             <th>科创50</th>
             <th>红利全收益</th>
+            <th>黄金 518880</th>
             <th>价格比值 R_p</th>
             <th>去漂移 B1250</th>
             <th>红利 B250</th>
@@ -898,11 +1168,11 @@ footer a { color: var(--blue); text-decoration: none; }
         <span style="font-size:12px;color:var(--text-3);font-weight:500;white-space:nowrap;flex-shrink:0">点击展开 / 收起</span>
       </summary>
       <div class="rule-box" style="margin-bottom:12px">
-        <strong>参考总仓位骨架（年化 10%+ 稳健目标）</strong>：红利低波 <strong>30%~35%</strong>（现金流底薪） + 双创狙击 <strong>30%~35%</strong>（创板/科创各半，无信号时 100% 躺短债） + 纳指100 <strong>15%~20%</strong>（跨市场成长） + 永久短债安全垫 <strong>15%~20%</strong>（每年底全局再平衡一次）。
+        <strong>参考五层总仓位骨架（目标年化 10%+ 稳健复利 · 坚决不加杠杆）</strong>：<strong>① 双创狙击 30%</strong>（创板/科创各半，无信号躺短债） + <strong>② 红利低波 30%</strong>（现金流底薪） + <strong>③ 纳指100 15%</strong>（全球 AI 成长） + <strong>④ 黄金ETF 10%</strong>（抗通胀/债信稀释保险） + <strong>⑤ 短债安全垫 15%</strong>（1~3 年短债/存单，远离 30Y 超长债，每年底再平衡一次）。
       </div>
       <div class="rule-list">
         <div class="rule-box">
-          <h4>1. 主灯 · 双创空仓狙击（满仓上限 30%~35%）</h4>
+          <h4>1. ① 双创狙击（满仓上限 30%～35%）</h4>
           <ul>
             <li><strong>🟢🟢 深绿加速</strong>：B1250 &lt; -40% 或创业板月线 MA60 &lt; -20% → 周定投翻倍（<strong>2/12 份</strong>，创板/科创各半），打满即止。</li>
             <li><strong>🟢 绿灯吸纳</strong>：B1250 &lt; -30%（历史约前 27% 便宜区，1 年胜率 ~80%）→ 每周买 <strong>1/12 份</strong>，余款全程躺短债。</li>
@@ -912,18 +1182,18 @@ footer a { color: var(--blue); text-decoration: none; }
           </ul>
         </div>
         <div class="rule-box">
-          <h4>2. 副灯一 · 红利低波 H20269（满仓上限 30%~35%）</h4>
+          <h4>2. ② 红利低波 H20269（满仓上限 30%～35%）</h4>
           <ul>
             <li>采用<strong>全收益指数 H20269</strong>，免疫 5–7 月除息假跌；超涨分档落袋，平时不做无谓短波段。</li>
             <li><strong>🟢 绿灯打折</strong>：B250 &lt; -3% 或 B60 &lt; -3% → 分 2~4 周补回满仓；若深坑 <strong>B250 &lt; -6%</strong> 可临时借短债多加 5%~10%，反弹回 +5% 吐回短债。</li>
             <li><strong>⚪ 灰灯收租</strong>：B250 ∈ [-3%, +10%] → 满仓不动吃 ~5% 股息。</li>
             <li><strong>🟡 黄灯轻减</strong>：B250 &gt; +10% → 分 2 周卖出红利持仓的 <strong>25%~30%</strong> 转短债（保留 70%~75%）。</li>
             <li><strong>🔴 红灯重减</strong>：B250 &gt; +15% → 再分 2~3 周累计卖掉 <strong>50%~70%</strong>，保留 <strong>30%~50% 底仓</strong>防疯牛踏空。</li>
-            <li><strong>🔄 减仓后阶梯回买</strong>：跌回年线 <strong>B250 &lt; 0%</strong> 先接回卖出量的一半，跌进 <strong>&lt; -3%</strong> 绿灯接回满仓（防干等踏空）。</li>
+            <li><strong>🔄 减仓后阶梯回买</strong>：跌回年线 <strong>B250 &lt; 0%</strong> 先接回卖出量的一半，跌进 <strong>&lt; -3%</strong> 绿灯接回满仓。</li>
           </ul>
         </div>
         <div class="rule-box">
-          <h4>3. 副灯二 · 纳指 100（目标上限 15%~20%）</h4>
+          <h4>3. ③ 纳指 100（目标上限 15%～20%）</h4>
           <ul>
             <li><strong>🟢 绿灯舒适区</strong>：B60 &lt; 0% 或 B250 &lt; +5% → 坚持周/月定投收集低价筹码。</li>
             <li><strong>⚪ 灰灯正常区</strong>：按原节奏稳步定投至目标仓位，不主观猜顶。</li>
@@ -931,12 +1201,21 @@ footer a { color: var(--blue); text-decoration: none; }
             <li><strong>🔄 年度再平衡</strong>：每年底检查一次，若纳指涨超总资产 <strong>25%</strong>，把超出的 5% 止盈挪回短债/红利。</li>
           </ul>
         </div>
+        <div class="rule-box">
+          <h4>4. ④ 黄金 ETF（5%~10%） &amp; ⑤ 短债安全垫（10%~15%）</h4>
+          <ul>
+            <li><strong>黄金标的</strong>：人民币 518880 / 联接 A（000216 / 002610），专治主权债信稀释与央行增持主线；<strong>不生息、禁重仓</strong>。</li>
+            <li><strong>🟢 黄金绿灯</strong>：B60 &lt; -3% 或 B250 &lt; 0% → 分批定投建至 5%~10% 上限即止（高点大回撤期切忌一把梭）。</li>
+            <li><strong>🟡 黄金黄灯</strong>：B250 &gt; +20% → 停投；若占比超 <strong>12%</strong> 或 <strong>B250 &gt; +30%</strong>，把超出部分分 2 周落袋转短债。</li>
+            <li><strong>⑤ 短债安全垫</strong>：只配 1~3 年短债 / 同业存单 A 类，<strong>远离 30 年超长国债与海外长债</strong>；另备 6~12 个月应急生活费绝不拿来抗通胀。</li>
+          </ul>
+        </div>
       </div>
     </details>
   </section>
 
   <footer>
-    <div>数据源：深交所国证指数 / 新浪 / 腾讯（399006、399606）· 中证指数官网（H30269、H20269、000688、000922、H11006）· Yahoo / 腾讯美股（NDX）</div>
+    <div>数据源：深交所国证 / 新浪 / 腾讯（399006、399606、518880）· 中证指数官网（H30269、H20269、000688、000922、H11006）· Yahoo / 腾讯美股（NDX）</div>
     <div>免责声明：本看板仅用于个人定量指标研究与历史数据展示，不构成任何投资建议。市场有风险，投资须谨慎。</div>
   </footer>
 </div>
@@ -1044,12 +1323,13 @@ const APP_DATA = __APP_DATA_JSON__;
     ['年线乖离 B250', fmtSign(dl.b250), dl.b250 < -3 ? 'dn' : dl.b250 > 10 ? 'up' : ''],
     ['近1年全收益', fmtSign(dl.ret_1y), clsChg(dl.ret_1y)],
   ].map(([k, v, c]) => `<div class="mini-stat"><div class="k">${k}</div><div class="v ${c}">${v}</div></div>`).join('');
+  document.getElementById('div-action').textContent = S.layers[1].action;
 
   const nl = S.ndx_light;
   const ndxPill = document.getElementById('ndx-pill');
   ndxPill.className = 'pill pill-sm tone-' + nl.tone;
   ndxPill.textContent = nl.badge;
-  document.getElementById('ndx-sub').textContent = `纳斯达克100指数（NDX）· 美股收盘 ${S.ndx_trade_date}`;
+  document.getElementById('ndx-sub').textContent = `NDX · 美股收盘 ${S.ndx_trade_date}`;
   document.getElementById('ndx-desc').textContent = nl.headline;
   document.getElementById('ndx-stats').innerHTML = [
     ['NDX 点位', nl.close.toFixed(2), clsChg(nl.chg)],
@@ -1057,6 +1337,33 @@ const APP_DATA = __APP_DATA_JSON__;
     ['年线乖离 B250', fmtSign(nl.b250), nl.b250 > 25 ? 'up' : nl.b250 < 5 ? 'dn' : ''],
     ['近1年涨幅', fmtSign(nl.ret_1y), clsChg(nl.ret_1y)],
   ].map(([k, v, c]) => `<div class="mini-stat"><div class="k">${k}</div><div class="v ${c}">${v}</div></div>`).join('');
+  document.getElementById('ndx-action').textContent = S.layers[2].action;
+
+  const gl = S.gold_light;
+  const goldPill = document.getElementById('gold-pill');
+  goldPill.className = 'pill pill-sm tone-' + gl.tone;
+  goldPill.textContent = gl.badge;
+  document.getElementById('gold-sub').textContent = `华安黄金ETF 518880 · ${S.gold_trade_date}`;
+  document.getElementById('gold-desc').textContent = gl.headline;
+  document.getElementById('gold-stats').innerHTML = [
+    ['518880 收盘', gl.close.toFixed(3), clsChg(gl.chg)],
+    ['季线乖离 B60', fmtSign(gl.b60), gl.b60 < -3 ? 'dn' : ''],
+    ['年线乖离 B250', fmtSign(gl.b250), gl.b250 < 0 ? 'dn' : gl.b250 > 20 ? 'up' : ''],
+    ['距高点回撤', fmtSign(gl.dd_ath, 1), gl.dd_ath < -10 ? 'dn' : ''],
+  ].map(([k, v, c]) => `<div class="mini-stat"><div class="k">${k}</div><div class="v ${c}">${v}</div></div>`).join('');
+  document.getElementById('gold-action').textContent = S.layers[3].action;
+
+  // 2.5 Five-layer overview table
+  document.getElementById('layers-tbody').innerHTML = S.layers.map(l => `
+    <tr>
+      <td><strong>${l.name}</strong><div style="font-size:11.5px;color:var(--text-3);margin-top:2px">${l.symbol}</div></td>
+      <td><strong style="font-size:15px;color:var(--blue)">${l.quota}</strong><div style="font-size:11px;color:var(--text-3)">${l.quota_note}</div></td>
+      <td><span class="pill pill-sm tone-${l.tone}">${l.light}</span></td>
+      <td>${l.when_buy}</td>
+      <td>${l.when_sell}</td>
+      <td><strong>${l.action}</strong></td>
+    </tr>
+  `).join('');
 
   // ── Pure HTML5 Canvas Interactive Line Chart Engine ────────────────────────
   function getThemeColors() {
@@ -1372,53 +1679,97 @@ const APP_DATA = __APP_DATA_JSON__;
   bindSeg('c1-metric', v => { c1Metric = v; drawC1(); });
   bindSeg('c1-range', v => { c1Range = Number(v); drawC1(); });
 
-  // Chart 2 state
-  let c2Metric = 'b250', c2Range = 1250;
+  // Chart 2 state (红利 H20269 / 黄金 518880 二合一雷达)
+  let c2Asset = 'hldb', c2Metric = 'b250', c2Range = 1250;
+  function updateC2Header() {
+    const tEl = document.getElementById('c2-title');
+    const sEl = document.getElementById('c2-sub');
+    if (c2Asset === 'hldb') {
+      tEl.textContent = '🛡️ 红利低波全收益（H20269）买点与过热雷达';
+      sEl.textContent = '绿线 -3% 下方为打折买点；黄线 +10% 偏热轻减（减 25%~30%）；红线 +15% 极端过热重减（留 30%~50% 底仓）';
+    } else {
+      tEl.textContent = '🥇 华安黄金ETF（518880 人民币）回调与过热雷达';
+      sEl.textContent = '绿线 0% 下方为回调便宜区（分批建至 5%~10%）；黄线 +20% 以上进入过热警戒区，防暴涨暴跌踩踏';
+    }
+  }
   const drawC2 = setupChart('c2-canvas', 'c2-box', 'c2-tip', () => {
     const tc = getThemeColors();
     const dates = sliceArr(SR.dates, c2Range);
-    if (c2Metric === 'b250') {
-      return {
-        dates,
-        yFmt: v => (v > 0 ? '+' : '') + v.toFixed(0) + '%',
-        includeValues: [-8, 18],
-        bands: [
-          { from: '-inf', to: -3, color: tc.greenZone },
-          { from: 10, to: 15, color: tc.amberZone },
-          { from: 15, to: '+inf', color: tc.redZone },
-        ],
-        refLines: [
-          { val: 15, color: '#dc2626', label: '极端重减 +15%' },
-          { val: 10, color: '#d97706', label: '偏热轻减 +10%' },
-          { val: 0, color: '#94a3b8', dash: [2, 3], width: 1 },
-          { val: -3, color: '#059669', label: '打折加仓 -3%', below: true },
-        ],
-        series: [{ name: '红利全收益 B250', data: sliceArr(SR.hldb_b250, c2Range), color: '#d97706', width: 2.2, fmt: v => fmtSign(v) }],
-      };
+    if (c2Asset === 'hldb') {
+      if (c2Metric === 'b250') {
+        return {
+          dates,
+          yFmt: v => (v > 0 ? '+' : '') + v.toFixed(0) + '%',
+          includeValues: [-8, 18],
+          bands: [
+            { from: '-inf', to: -3, color: tc.greenZone },
+            { from: 10, to: 15, color: tc.amberZone },
+            { from: 15, to: '+inf', color: tc.redZone },
+          ],
+          refLines: [
+            { val: 15, color: '#dc2626', label: '极端重减 +15%' },
+            { val: 10, color: '#d97706', label: '偏热轻减 +10%' },
+            { val: 0, color: '#94a3b8', dash: [2, 3], width: 1 },
+            { val: -3, color: '#059669', label: '打折加仓 -3%', below: true },
+          ],
+          series: [{ name: '红利全收益 B250', data: sliceArr(SR.hldb_b250, c2Range), color: '#d97706', width: 2.2, fmt: v => fmtSign(v) }],
+        };
+      } else {
+        return {
+          dates,
+          yFmt: v => Math.round(v).toLocaleString(),
+          series: [
+            { name: '红利低波全收益 H20269', data: sliceArr(SR.hldb_tr, c2Range), color: '#d97706', width: 2.2, fmt: v => v.toFixed(1) },
+            { name: 'MA60 季线', data: sliceArr(SR.hldb_ma60, c2Range), color: '#2563eb', width: 1.4, dash: [4, 3], fmt: v => v.toFixed(1) },
+            { name: 'MA250 年线', data: sliceArr(SR.hldb_ma250, c2Range), color: '#059669', width: 1.6, dash: [6, 4], fmt: v => v.toFixed(1) },
+          ],
+        };
+      }
     } else {
-      return {
-        dates,
-        yFmt: v => Math.round(v).toLocaleString(),
-        series: [
-          { name: '红利低波全收益 H20269', data: sliceArr(SR.hldb_tr, c2Range), color: '#d97706', width: 2.2, fmt: v => v.toFixed(1) },
-          { name: 'MA60 季线', data: sliceArr(SR.hldb_ma60, c2Range), color: '#2563eb', width: 1.4, dash: [4, 3], fmt: v => v.toFixed(1) },
-          { name: 'MA250 年线', data: sliceArr(SR.hldb_ma250, c2Range), color: '#059669', width: 1.6, dash: [6, 4], fmt: v => v.toFixed(1) },
-        ],
-      };
+      if (c2Metric === 'b250') {
+        return {
+          dates,
+          yFmt: v => (v > 0 ? '+' : '') + v.toFixed(0) + '%',
+          includeValues: [-12, 24],
+          bands: [
+            { from: '-inf', to: 0, color: tc.greenZone },
+            { from: 20, to: '+inf', color: tc.amberZone },
+          ],
+          refLines: [
+            { val: 20, color: '#d97706', label: '过热停投 +20%' },
+            { val: 0, color: '#059669', label: '回调便宜 0%' },
+            { val: -10, color: '#047857', label: '深坑 -10%', below: true },
+          ],
+          series: [{ name: '黄金ETF B250', data: sliceArr(SR.gold_b250, c2Range), color: '#ca8a04', width: 2.2, fmt: v => fmtSign(v) }],
+        };
+      } else {
+        return {
+          dates,
+          yFmt: v => v.toFixed(2),
+          series: [
+            { name: '华安黄金ETF 518880', data: sliceArr(SR.gold, c2Range), color: '#ca8a04', width: 2.2, fmt: v => v.toFixed(3) },
+            { name: 'MA60 季线', data: sliceArr(SR.gold_ma60, c2Range), color: '#2563eb', width: 1.4, dash: [4, 3], fmt: v => v.toFixed(3) },
+            { name: 'MA250 年线', data: sliceArr(SR.gold_ma250, c2Range), color: '#059669', width: 1.6, dash: [6, 4], fmt: v => v.toFixed(3) },
+          ],
+        };
+      }
     }
   });
+  bindSeg('c2-asset', v => { c2Asset = v; updateC2Header(); drawC2(); });
   bindSeg('c2-metric', v => { c2Metric = v; drawC2(); });
   bindSeg('c2-range', v => { c2Range = Number(v); drawC2(); });
 
   // Chart 3: Backtest
   document.getElementById('bt-period').textContent = `${BT.start_date} ~ ${BT.end_date}`;
   let c3Log = false;
-  const c3Hidden = {};
+  const c3Hidden = { combo: true };
   const c3Meta = [
-    { key: 'combo', name: '稳健双引擎 (50%红利+50%空仓狙击)', color: '#2563eb', width: 2.6 },
-    { key: 'sniper', name: '单引擎 · 双创/国债空仓狙击', color: '#059669', width: 2.1 },
+    { key: 'five', name: '五层稳健组合 (30红/30双创/15纳指/10金/15短债)', color: '#2563eb', width: 2.8 },
+    { key: 'combo', name: '旧双引擎 (50%红利+50%双创狙击)', color: '#6366f1', width: 1.8, dash: [2, 2] },
+    { key: 'sniper', name: '单引擎 · 双创/国债空仓狙击', color: '#059669', width: 2.0 },
     { key: 'hldb', name: '纯红利低波全收益 (H20269)', color: '#d97706', width: 1.8 },
-    { key: 'cyb', name: '纯创业板全收益 (399606)', color: '#ef4444', width: 1.5, dash: [4, 3] },
+    { key: 'gold', name: '纯黄金ETF人民币 (518880)', color: '#ca8a04', width: 1.7, dash: [6, 3] },
+    { key: 'cyb', name: '纯创业板全收益 (399606)', color: '#ef4444', width: 1.4, dash: [4, 3] },
   ];
 
   const legendEl = document.getElementById('c3-legend');
@@ -1478,6 +1829,7 @@ const APP_DATA = __APP_DATA_JSON__;
       <td>${r.cyb_p.toFixed(2)} <span class="${clsChg(r.cyb_chg)}" style="font-size:11.5px">${fmtSign(r.cyb_chg)}</span></td>
       <td>${r.kc50 != null ? r.kc50.toFixed(2) : '--'} <span class="${clsChg(r.kc50_chg)}" style="font-size:11.5px">${fmtSign(r.kc50_chg)}</span></td>
       <td>${r.hldb_tr.toFixed(2)} <span class="${clsChg(r.hldb_chg)}" style="font-size:11.5px">${fmtSign(r.hldb_chg)}</span></td>
+      <td>${r.gold != null ? r.gold.toFixed(3) : '--'} <span class="${r.gold_b250 < 0 ? 'dn' : r.gold_b250 > 20 ? 'up' : ''}" style="font-size:11.5px">${r.gold_b250 != null ? fmtSign(r.gold_b250, 1) : ''}</span></td>
       <td><strong>${r.rp.toFixed(4)}</strong></td>
       <td class="${r.b1250 < -30 ? 'dn' : r.b1250 > 30 ? 'up' : ''}"><strong>${fmtSign(r.b1250)}</strong></td>
       <td class="${r.hldb_b250 < -3 ? 'dn' : r.hldb_b250 > 10 ? 'up' : ''}">${fmtSign(r.hldb_b250)}</td>
@@ -1517,10 +1869,11 @@ def main():
     s = payload["snapshot"]
     print(f"[OK] 生成看板成功: {out_html} ({out_html.stat().st_size / 1024:.1f} KB)")
     print(f"[OK] 生成信号快照: {sig_path}")
-    print(f"     最新交易日 : {s['trade_date']} (NDX: {s['ndx_trade_date']})")
+    print(f"     最新交易日 : {s['trade_date']} (NDX: {s['ndx_trade_date']} | 黄金: {s['gold_trade_date']})")
     print(f"     主灯状态   : {s['main_light']['badge']} | B1250={s['metrics']['b1250']:+.2f}% | Rp={s['metrics']['rp']:.4f}")
     print(f"     红利副灯   : {s['div_light']['badge']} | B60={s['div_light']['b60']:+.2f}% | B250={s['div_light']['b250']:+.2f}%")
     print(f"     纳指副灯   : {s['ndx_light']['badge']} | B60={s['ndx_light']['b60']:+.2f}% | B250={s['ndx_light']['b250']:+.2f}%")
+    print(f"     黄金副灯   : {s['gold_light']['badge']} | 518880={s['gold_light']['close']:.3f} | B60={s['gold_light']['b60']:+.2f}% | B250={s['gold_light']['b250']:+.2f}%")
     print("     回测绩效预览:")
     for st in payload["backtest"]["stats"]:
         print(f"       - {st['name']}: 累计 {st['total_ret']:+.1f}% | 年化 {st['cagr']:+.2f}% | 回撤 {st['mdd']:.1f}% | 夏普 {st['sharpe']:.2f}")
