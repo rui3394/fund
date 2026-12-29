@@ -71,10 +71,11 @@ jobs:
         run: python -u scripts/build_dashboard.py
 
       # 变灯提醒：读取刚生成的 signals.json，有“动作会变”的灯色切换才发飞书；未配置 Secrets 时自动跳过。
-      # 发送失败只告警不阻塞（游标不推进，下次运行补发），不影响数据提交与 Pages 部署。
+      # 日常班次发送失败只告警不阻塞（游标不推进，下次运行补发），不影响数据提交与 Pages 部署；
+      # 但手动勾选“发送测试消息”的运行失败时让作业直接变红，免得测试失败被绿色状态掩盖。
       - name: Notify Feishu on light changes
         if: steps.check_changes.outputs.should_deploy == 'true'
-        continue-on-error: true
+        continue-on-error: ${{ github.event_name != 'workflow_dispatch' || inputs.notify_test != true }}
         env:
           FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
           FEISHU_WEBHOOK_SECRET: ${{ secrets.FEISHU_WEBHOOK_SECRET }}

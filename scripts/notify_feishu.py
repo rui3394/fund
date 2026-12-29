@@ -55,10 +55,27 @@ LIGHTS = [
     {"key": "brake", "name": "高波动减速阀", "field": None, "layer": None},
 ]
 TONE_EMOJI = {"RED": "🔴", "YELLOW": "🟡", "GREEN": "🟢", "DEEP_GREEN": "🟢", "on": "⚠️"}
+# 飞书业务错误码的含义，发送失败时附在说明里，方便对照排查
+FEISHU_HINTS = {
+    19001: "Webhook 地址无效：检查 FEISHU_WEBHOOK_URL 是否完整（应以 https://open.feishu.cn/open-apis/bot/v2/hook/ 开头）",
+    19021: "签名不匹配：检查 FEISHU_WEBHOOK_SECRET 是否为机器人「签名校验」里的密钥，且飞书那边已点保存",
+    19022: "IP 不在白名单：GitHub 托管 runner 的出口 IP 不固定，机器人不能开「IP 白名单」",
+    19024: "关键词不匹配：机器人开了「自定义关键词」，但标题里没有该词（标题固定含「变灯」）",
+    11232: "触发飞书限流，下次运行会自动补发",
+    9499: "请求体格式被飞书拒绝",
+}
 
 
 def bj_now() -> str:
     return datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M")
+
+
+def report(level: str, msg: str) -> None:
+    """打印结果；在 GitHub Actions 里同时写成注解，让发送结果与失败原因直接出现在运行的 Summary 页。"""
+    print(msg)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        esc = msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A")
+        print(f"::{level} title=飞书变灯提醒::{esc}")
 
 
 def tone_emoji(code: str) -> str:
@@ -186,9 +203,12 @@ def send_feishu(webhook: str, secret: str, title: str, paras: list, attempts: in
             req = urllib.request.Request(webhook, data=data, headers={"Content-Type": "application/json"}, method="POST")
             with urllib.request.urlopen(req, timeout=15) as resp:
                 res = json.loads(resp.read().decode("utf-8"))
-            if res.get("code", res.get("StatusCode")) == 0:
+            code = res.get("code", res.get("StatusCode"))
+            if code == 0:
                 return True, res.get("msg", "success")
-            why = f"飞书返回 code={res.get('code')} msg={res.get('msg')}"
+            why = f"飞书返回 code={code} msg={res.get('msg')}"
+            if code in FEISHU_HINTS:
+                why += f"（{FEISHU_HINTS[code]}）"
         except Exception as e:  # 网络异常 / 非 200 / 响应不是 JSON
             why = f"{type(e).__name__}: {e}"
         if i < attempts - 1:
@@ -235,10 +255,10 @@ def main() -> int:
 
     if args.test:
         if not webhook:
-            print("[notify] --test 需要配置 FEISHU_WEBHOOK_URL", file=sys.stderr)
+            report("error", "[notify] --test 需要配置 FEISHU_WEBHOOK_URL")
             return 1
         ok, why = send_feishu(webhook, secret, *render_test(snap))
-        print(f"[notify] 测试消息{'已发送' if ok else '发送失败：' + why}")
+        report("notice" if ok else "error", "[notify] 测试消息已发送" if ok else f"[notify] 测试消息发送失败：{why}")
         return 0 if ok else 1
 
     if not hist:
@@ -279,10 +299,10 @@ def main() -> int:
     ok, why = send_feishu(webhook, secret, title, paras)
     summary = _summary(alerts)
     if not ok:
-        print(f"[notify] 发送失败，游标未推进，下次运行补发：{why}（{summary}）", file=sys.stderr)
+        report("error", f"[notify] 发送失败，游标未推进，下次运行补发：{why}（{summary}）")
         return 1
     write_state(state_path, new_state)
-    print(f"[notify] 已发送「{title}」：{summary}")
+    report("notice", f"[notify] 已发送「{title}」：{summary}")
     return 0
 
 
