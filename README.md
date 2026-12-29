@@ -25,7 +25,7 @@
 
 ```text
 .
-├── .github/workflows/daily_update.yml   # 每日定时增量抓取 + 生成静态看板 + 部署 GitHub Pages
+├── .github/workflows/daily_update.yml   # 每日定时增量抓取 + 生成静态看板 + 变灯飞书提醒 + 部署 GitHub Pages
 ├── data/                                # 9 条官方指数 / ETF 历史日线 CSV（历史沉淀 + 增量维护）
 │   ├── 399006.csv / 399606.csv          # 创业板指 / 创业板全收益
 │   ├── H30269.csv / H20269.csv          # 中证红利低波 / 红利低波全收益
@@ -35,7 +35,10 @@
 │   └── NDX.csv                          # 纳斯达克100指数
 ├── scripts/
 │   ├── fetch_data.py                    # 多源容灾增量抓取与异常守卫
-│   └── build_dashboard.py               # 指标计算、13年因果回测与零依赖 HTML 生成器
+│   ├── build_dashboard.py               # 指标计算、13年因果回测与零依赖 HTML/JSON 生成器
+│   └── notify_feishu.py                 # 飞书变灯提醒（读 signals.json 的逐日灯色，按游标去重后推送）
+├── state/
+│   └── notify_state.json                # 提醒游标：各灯上次核对到的日期与灯色（机器人自动维护）
 ├── public/
 │   ├── index.html                       # 手机/桌面自适应零依赖单文件看板
 │   └── signals.json                     # 最新信号结构化 JSON 快照
@@ -63,6 +66,16 @@ python monitor_bias_rotation.py
 1. 打开本仓库的 **Settings → Pages**；
 2. 在 **Build and deployment → Source** 下拉框中选择 **GitHub Actions**；
 3. 首次推送或到 **Actions** 页面手动点击一次 **Run workflow** 后，约 1 分钟即可访问 `https://rui3394.github.io/fund/`。
+
+### 飞书变灯提醒（可选）
+
+信号灯发生「动作会变」的切换时（如主灯进入绿灯定投或红灯止盈、红利进入黄灯轻减、黄金仓位状态切换），工作流会向飞书群推送一条消息，写明哪盏灯、从什么变成什么、当前指标和该做什么。纳指灰↔绿、主灯灰↔灰暂停这类「操作不变」的来回不提醒，约每月 2 天有消息。
+
+1. 飞书群 → **设置** → **群机器人** → **添加机器人** → **自定义机器人**，安全设置选「签名校验」并复制密钥；
+2. 本仓库 **Settings → Secrets and variables → Actions**，新增 `FEISHU_WEBHOOK_URL`（Webhook 地址）与 `FEISHU_WEBHOOK_SECRET`（签名密钥）；
+3. **Actions → Daily Update & Deploy Dashboard → Run workflow**，勾选 `notify_test` 发送一条测试消息验证。
+
+未配置 Secrets 时该步骤自动跳过，不影响看板更新。Webhook 地址等同于口令，切勿提交进仓库。
 
 ---
 

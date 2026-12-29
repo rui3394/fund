@@ -17,6 +17,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"
 PUBLIC_DIR = ROOT / "public"
 PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
+LIGHT_HISTORY_DAYS = 30  # signals.json 里逐日灯色的天数（飞书变灯提醒据此判断“上次提醒之后”的切换）
 
 
 def _read_csv(code: str) -> pd.DataFrame:
@@ -690,6 +691,46 @@ def build_payload() -> dict:
 
     now_bj = (datetime.utcnow() + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M")
 
+    # 最近 30 个交易日的逐日灯色：全部复用页面红绿灯的同一套判定函数（黄金 / 纳指各按自身交易日历），
+    # 供 scripts/notify_feishu.py 对比“上次提醒到哪一天”，这里不做任何过滤
+    def _light_history(frame, fn):
+        legend, rows = {}, []
+        for _, r in frame.tail(LIGHT_HISTORY_DAYS).iterrows():
+            code, badge = fn(r)
+            legend[code] = badge
+            rows.append([r["date"].strftime("%Y-%m-%d"), code])
+        return {"legend": legend, "rows": rows}
+
+    def _main_of(r):
+        m = evaluate_main_light(float(r["b1250"]), float(r["ratio_p"]), float(r["cyb_m_b60_daily"]))
+        return m["code"], m["badge"]
+
+    def _div_of(r):
+        d = evaluate_dividend_light(float(r["hldb_tr_b60"]), float(r["hldb_tr_b250"]), float(r["ratio_p"]))
+        return d["code"], d["badge"]
+
+    def _gold_of(r):
+        g = evaluate_gold_light(float(r["gold"]), float(r["ma200"]), float(r["b250"]), bool(r["in_trend"]), float(r["target_w"]))
+        return g["code"], g["badge"]
+
+    def _ndx_of(r):
+        x = evaluate_ndx_light(float(r["b60"]), float(r["b250"]))
+        return x["code"], x["badge"]
+
+    def _brake_of(r):
+        kc = float(r["kc50_vol20"]) if pd.notna(r["kc50_vol20"]) else 0.0
+        if (float(r["cyb_vol20"]) > 40.0) or (kc > 45.0):
+            return "on", "⚠️ 高波动减速阀触发"
+        return "off", "波动率正常，未触发减速阀"
+
+    light_history = {
+        "main": _light_history(df, _main_of),
+        "div": _light_history(df, _div_of),
+        "ndx": _light_history(ndx, _ndx_of),
+        "gold": _light_history(gold, _gold_of),
+        "brake": _light_history(df, _brake_of),
+    }
+
     snapshot = {
         "updated_at_bj": now_bj,
         "trade_date": last["date"].strftime("%Y-%m-%d"),
@@ -755,6 +796,7 @@ def build_payload() -> dict:
             "cyb_m_floor_pts": round(cyb_m_floor_pts, 0),
         },
         "recent": recent_rows,
+        "light_history": light_history,
     }
 
     series_payload = {

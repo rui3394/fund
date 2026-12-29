@@ -9,6 +9,11 @@ on:
     # 2) 北京时间 00:37（周二至周六）：晚点 5~7h 正好落在次日清晨 05:30~07:30，作为早盘前全市场 9 条正式收盘价总收口
     - cron: '37 16 * * 1-5'
   workflow_dispatch:
+    inputs:
+      notify_test:
+        description: "发送一条飞书测试消息（验证机器人与 Secrets 配置）"
+        type: boolean
+        default: false
   push:
     branches:
       - main
@@ -65,12 +70,25 @@ jobs:
         if: steps.check_changes.outputs.should_deploy == 'true'
         run: python -u scripts/build_dashboard.py
 
+      # 变灯提醒：读取刚生成的 signals.json，有“动作会变”的灯色切换才发飞书；未配置 Secrets 时自动跳过。
+      # 发送失败只告警不阻塞（游标不推进，下次运行补发），不影响数据提交与 Pages 部署。
+      - name: Notify Feishu on light changes
+        if: steps.check_changes.outputs.should_deploy == 'true'
+        continue-on-error: true
+        env:
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          FEISHU_WEBHOOK_SECRET: ${{ secrets.FEISHU_WEBHOOK_SECRET }}
+        run: |
+          EXTRA=""
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.notify_test }}" = "true" ]; then EXTRA="--test"; fi
+          python -u scripts/notify_feishu.py $EXTRA
+
       - name: Commit updated data & dashboard
         if: steps.check_changes.outputs.should_deploy == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/ public/
+          git add data/ public/ state/
           if ! git diff --cached --quiet; then
             DATE_STR=$(TZ=Asia/Shanghai date "+%Y-%m-%d %H:%M")
             git commit -m "chore(data): daily signal update (${DATE_STR} CST)"
