@@ -25,6 +25,7 @@ import os
 import pathlib
 import sys
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
@@ -58,12 +59,15 @@ TONE_EMOJI = {"RED": "🔴", "YELLOW": "🟡", "GREEN": "🟢", "DEEP_GREEN": "�
 # 飞书业务错误码的含义，发送失败时附在说明里，方便对照排查
 FEISHU_HINTS = {
     19001: "Webhook 地址无效：检查 FEISHU_WEBHOOK_URL 是否完整（应以 https://open.feishu.cn/open-apis/bot/v2/hook/ 开头）",
-    19021: "签名不匹配：检查 FEISHU_WEBHOOK_SECRET 是否为机器人「签名校验」里的密钥，且飞书那边已点保存",
+    19021: "签名不匹配或缺少签名：机器人开了「签名校验」，但 FEISHU_WEBHOOK_SECRET 没配上或与飞书里的密钥不一致（重置过密钥要用新的）；"
+           "若改用「自定义关键词」填「变灯」，删掉这个 Secret 即可",
     19022: "IP 不在白名单：GitHub 托管 runner 的出口 IP 不固定，机器人不能开「IP 白名单」",
     19024: "关键词不匹配：机器人开了「自定义关键词」，但标题里没有该词（标题固定含「变灯」）",
+    10002: "机器人已不在群里：把它重新加回群聊，并重新复制 Webhook 地址",
     11232: "触发飞书限流，下次运行会自动补发",
     9499: "请求体格式被飞书拒绝",
 }
+HINT_422 = "HTTP 422 通常来自签名校验：机器人开了「签名校验」，但 FEISHU_WEBHOOK_SECRET 没配上或与飞书里的密钥不一致"
 
 
 def bj_now() -> str:
@@ -173,8 +177,9 @@ def render(alerts: dict, hist: dict, snap: dict) -> tuple:
     return f"🔔 {KEYWORD}提醒 · {last_date[5:]}", paras
 
 
-def render_test(snap: dict) -> tuple:
-    paras = [[_text(f"飞书机器人已接通。此后信号灯发生“动作会变”的切换时，会在这里提醒。")], [_text("当前各灯：")]]
+def render_test(snap: dict, secret: str) -> tuple:
+    mode = "签名校验" if secret else "无签名（机器人安全设置须为「自定义关键词」且含「变灯」，或未开启安全设置）"
+    paras = [[_text(f"飞书机器人已接通，当前为{mode}模式。此后信号灯发生“动作会变”的切换时，会在这里提醒。")], [_text("当前各灯：")]]
     for meta in LIGHTS:
         if meta["field"] is not None:
             light = snap[meta["field"]]
@@ -190,6 +195,18 @@ def _sign(secret: str, timestamp: str) -> str:
     return base64.b64encode(hmac.new(f"{timestamp}\n{secret}".encode("utf-8"), digestmod=hashlib.sha256).digest()).decode("utf-8")
 
 
+def _failure(res: dict, http: str = "") -> str:
+    """把飞书的返回整理成一句可读的失败说明；业务错误码附排查提示。"""
+    code = res.get("code", res.get("StatusCode"))
+    where = f" {http}" if http else ""
+    why = f"飞书返回{where} code={code} msg={res.get('msg')}" if res else f"飞书返回{where}"
+    if code in FEISHU_HINTS:
+        why += f"（{FEISHU_HINTS[code]}）"
+    elif http.startswith("HTTP 422"):
+        why += f"（{HINT_422}）"
+    return why
+
+
 def send_feishu(webhook: str, secret: str, title: str, paras: list, attempts: int = 3):
     """发送富文本消息；返回 (是否成功, 说明)。仅当飞书返回 code == 0 才算成功。"""
     body = {"msg_type": "post", "content": {"post": {"zh_cn": {"title": title, "content": paras}}}}
@@ -203,13 +220,21 @@ def send_feishu(webhook: str, secret: str, title: str, paras: list, attempts: in
             req = urllib.request.Request(webhook, data=data, headers={"Content-Type": "application/json"}, method="POST")
             with urllib.request.urlopen(req, timeout=15) as resp:
                 res = json.loads(resp.read().decode("utf-8"))
-            code = res.get("code", res.get("StatusCode"))
-            if code == 0:
+            if res.get("code", res.get("StatusCode")) == 0:
                 return True, res.get("msg", "success")
-            why = f"飞书返回 code={code} msg={res.get('msg')}"
-            if code in FEISHU_HINTS:
-                why += f"（{FEISHU_HINTS[code]}）"
-        except Exception as e:  # 网络异常 / 非 200 / 响应不是 JSON
+            why = _failure(res)
+        except urllib.error.HTTPError as e:
+            # 非 200：带上飞书返回的正文（里面有 code / msg），不是 JSON 时只保留前 200 字符
+            try:
+                text = e.read().decode("utf-8", "replace").strip()
+            except Exception:
+                text = ""
+            try:
+                res = json.loads(text) if text else {}
+            except Exception:
+                res = {}
+            why = _failure(res, f"HTTP {e.code} {e.reason}") + ("" if res or not text else f"：{text[:200]}")
+        except Exception as e:  # 网络异常 / 响应不是 JSON
             why = f"{type(e).__name__}: {e}"
         if i < attempts - 1:
             time.sleep(3 * (i + 1))
@@ -249,15 +274,16 @@ def main() -> int:
 
     snap = json.loads(pathlib.Path(args.signals).read_text(encoding="utf-8"))
     hist = snap.get("light_history")
-    webhook = os.environ.get("FEISHU_WEBHOOK_URL", "").strip()
-    secret = os.environ.get("FEISHU_WEBHOOK_SECRET", "").strip()
+    # 去掉复制时可能带进来的空格 / 换行（多出一格空白就会让签名对不上）
+    webhook = "".join(os.environ.get("FEISHU_WEBHOOK_URL", "").split())
+    secret = "".join(os.environ.get("FEISHU_WEBHOOK_SECRET", "").split())
     state_path = pathlib.Path(args.state)
 
     if args.test:
         if not webhook:
             report("error", "[notify] --test 需要配置 FEISHU_WEBHOOK_URL")
             return 1
-        ok, why = send_feishu(webhook, secret, *render_test(snap))
+        ok, why = send_feishu(webhook, secret, *render_test(snap, secret))
         report("notice" if ok else "error", "[notify] 测试消息已发送" if ok else f"[notify] 测试消息发送失败：{why}")
         return 0 if ok else 1
 

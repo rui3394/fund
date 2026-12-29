@@ -71,7 +71,7 @@ python monitor_bias_rotation.py
 
 信号灯发生「动作会变」的切换时（如主灯进入绿灯定投或红灯止盈、红利进入黄灯轻减、黄金仓位状态切换），工作流会向飞书群推送一条消息，写明哪盏灯、从什么变成什么、当前指标和该做什么。纳指灰↔绿、主灯灰↔灰暂停这类「操作不变」的来回不提醒，约每月 2 天有消息。
 
-1. 飞书群 → **设置** → **群机器人** → **添加机器人** → **自定义机器人**，安全设置选「签名校验」并复制密钥；
+1. 飞书群 → **设置** → **群机器人** → **添加机器人** → **自定义机器人**，安全设置选「签名校验」并复制密钥（也可改用「自定义关键词」填 `变灯`，此时第 2 步不必配置 `FEISHU_WEBHOOK_SECRET`）；
 2. 本仓库 **Settings → Secrets and variables → Actions**，新增 `FEISHU_WEBHOOK_URL`（Webhook 地址）与 `FEISHU_WEBHOOK_SECRET`（签名密钥）；
 3. **Actions → Daily Update & Deploy Dashboard → Run workflow**，勾选 `notify_test` 发送一条测试消息验证。测试失败时该次运行会标红，**Annotations** 里直接写明飞书返回的错误码与排查提示。
 
