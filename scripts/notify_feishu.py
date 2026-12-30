@@ -26,6 +26,7 @@ import pathlib
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
@@ -35,6 +36,16 @@ STATE_PATH = ROOT / "state" / "notify_state.json"
 DASHBOARD_URL = "https://rui3394.github.io/fund/"
 KEYWORD = "变灯"  # 标题固定包含，兼容飞书“自定义关键词”安全设置
 MAX_LISTED = 3    # 补发时每盏灯最多列出最近几次切换
+
+# 勿扰时段守卫：仅在北京时间周一至周五 09:00 ~ 22:00 推送正式变灯；
+# 凌晨 / 深夜 / 周末触发的变灯暂缓发送且不推进游标，顺延至下个工作日早上自动补发（--test 手动测试不受限）。
+SEND_START_HOUR = 9
+SEND_END_HOUR = 22
+WEEKDAYS_ONLY = True
+VALID_WEBHOOK_PREFIXES = (
+    "https://open.feishu.cn/open-apis/bot/v2/hook/",
+    "https://open.larksuite.com/open-apis/bot/v2/hook/",
+)
 
 # 只推送“动作会变”的切换；下面这些来回两种状态下的操作完全相同，不推送（看板上照常显示）：
 #   纳指 灰（正常定投）↔ 绿（回调舒适区）：都是继续定投
@@ -67,11 +78,23 @@ FEISHU_HINTS = {
     11232: "触发飞书限流，下次运行会自动补发",
     9499: "请求体格式被飞书拒绝",
 }
-HINT_422 = "HTTP 422 通常来自签名校验：机器人开了「签名校验」，但 FEISHU_WEBHOOK_SECRET 没配上或与飞书里的密钥不一致"
+HINT_422 = "HTTP 422：若返回 HTML 网页，说明 FEISHU_WEBHOOK_URL 填成了非飞书网页地址；若返回 JSON，检查机器人签名校验密钥"
+
+
+def bj_now_dt() -> datetime:
+    return datetime.now(timezone(timedelta(hours=8)))
 
 
 def bj_now() -> str:
-    return datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M")
+    return bj_now_dt().strftime("%Y-%m-%d %H:%M")
+
+
+def in_send_window(now: datetime = None) -> bool:
+    """是否处于允许发送的白天时段（北京时间周一至周五 09:00 ~ 22:00）。"""
+    dt = now or bj_now_dt()
+    if WEEKDAYS_ONLY and dt.weekday() >= 5:
+        return False
+    return SEND_START_HOUR <= dt.hour < SEND_END_HOUR
 
 
 def report(level: str, msg: str) -> None:
@@ -179,7 +202,11 @@ def render(alerts: dict, hist: dict, snap: dict) -> tuple:
 
 def render_test(snap: dict, secret: str) -> tuple:
     mode = "签名校验" if secret else "无签名（机器人安全设置须为「自定义关键词」且含「变灯」，或未开启安全设置）"
-    paras = [[_text(f"飞书机器人已接通，当前为{mode}模式。此后信号灯发生“动作会变”的切换时，会在这里提醒。")], [_text("当前各灯：")]]
+    paras = [
+        [_text(f"飞书机器人已接通，当前为{mode}模式。此后信号灯发生“动作会变”的切换时，会在这里提醒。")],
+        [_text(f"推送时段：仅北京时间工作日 {SEND_START_HOUR:02d}:00~{SEND_END_HOUR:02d}:00（凌晨及周末触发的变灯自动顺延至下个工作日早上补发）。")],
+        [_text("当前各灯：")],
+    ]
     for meta in LIGHTS:
         if meta["field"] is not None:
             light = snap[meta["field"]]
@@ -209,6 +236,12 @@ def _failure(res: dict, http: str = "") -> str:
 
 def send_feishu(webhook: str, secret: str, title: str, paras: list, attempts: int = 3):
     """发送富文本消息；返回 (是否成功, 说明)。仅当飞书返回 code == 0 才算成功。"""
+    if not webhook.startswith(VALID_WEBHOOK_PREFIXES):
+        host = urllib.parse.urlparse(webhook).netloc or "无效地址"
+        return False, (
+            f"FEISHU_WEBHOOK_URL 格式不对（当前填写的域名是「{host}」，"
+            "应以 https://open.feishu.cn/open-apis/bot/v2/hook/ 开头，请检查 GitHub Secrets 是否粘贴错了网页链接）"
+        )
     body = {"msg_type": "post", "content": {"post": {"zh_cn": {"title": title, "content": paras}}}}
     if secret:
         ts = str(int(time.time()))
@@ -268,6 +301,7 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true", help="只打印将要发送的消息，不发送、不推进游标")
     ap.add_argument("--test", action="store_true", help="发送一条测试消息，不推进游标")
     ap.add_argument("--init", action="store_true", help="只把游标对齐到各灯最新日期，不补发历史变灯")
+    ap.add_argument("--force", action="store_true", help="忽略勿扰时段限制，立即发送")
     ap.add_argument("--signals", default=SIGNALS_PATH, help=argparse.SUPPRESS)
     ap.add_argument("--state", default=STATE_PATH, help=argparse.SUPPRESS)
     args = ap.parse_args()
@@ -322,8 +356,15 @@ def main() -> int:
     if args.dry_run:
         print(f"[dry-run] 将发送「{title}」\n" + "\n".join("".join(n.get("text", n.get("href", "")) for n in p) for p in paras))
         return 0
-    ok, why = send_feishu(webhook, secret, title, paras)
     summary = _summary(alerts)
+    now_dt = bj_now_dt()
+    if not (args.force or in_send_window(now_dt)):
+        print(
+            f"[defer] 当前为勿扰时段（{now_dt.strftime('%Y-%m-%d %H:%M')} CST，仅工作日 {SEND_START_HOUR:02d}:00~{SEND_END_HOUR:02d}:00 推送），"
+            f"暂缓发送并保留游标，待下个工作日白天补发：{summary}"
+        )
+        return 0
+    ok, why = send_feishu(webhook, secret, title, paras)
     if not ok:
         report("error", f"[notify] 发送失败，游标未推进，下次运行补发：{why}（{summary}）")
         return 1

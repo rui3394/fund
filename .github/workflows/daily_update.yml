@@ -2,12 +2,14 @@ name: Daily Update & Deploy Dashboard
 
 on:
   schedule:
-    # 针对 GitHub Actions 免费版晚间队列普遍晚点 5~9 小时的实测规律，精简为 2 个错峰班次：
-    # 下游已配置「无新数据则静默跳过」，命中任一班次后多余班次均 0 提交、0 重建。
+    # 针对 GitHub Actions 免费版晚间队列普遍晚点 5~9 小时的实测规律，共设 3 个错峰班次：
+    # 下游已配置「data/ 无变化跳过网页构建与部署；state/ 无变化 0 提交」：
     # 1) 北京时间 21:17（周一至周五）：不晚点时当晚即更新 A 股/黄金；晚点 8h 左右正好落在次日 05:17 收齐隔夜美股
     - cron: '17 13 * * 1-5'
     # 2) 北京时间 00:37（周二至周六）：晚点 5~7h 正好落在次日清晨 05:30~07:30，作为早盘前全市场 9 条正式收盘价总收口
     - cron: '37 16 * * 1-5'
+    # 3) 北京时间 09:07（周一至周五）：白天交易日推送补发班次，将凌晨/周五晚暂缓的飞书变灯提醒在工作日白天发出
+    - cron: '07 01 * * 1-5'
   workflow_dispatch:
     inputs:
       notify_test:
@@ -70,11 +72,10 @@ jobs:
         if: steps.check_changes.outputs.should_deploy == 'true'
         run: python -u scripts/build_dashboard.py
 
-      # 变灯提醒：读取刚生成的 signals.json，有“动作会变”的灯色切换才发飞书；未配置 Secrets 时自动跳过。
-      # 日常班次发送失败只告警不阻塞（游标不推进，下次运行补发），不影响数据提交与 Pages 部署；
-      # 但手动勾选“发送测试消息”的运行失败时让作业直接变红，免得测试失败被绿色状态掩盖。
+      # 变灯提醒：读取 signals.json，仅在工作日 09:00~22:00 推送“动作会变”的切换（凌晨/周末暂缓并保留游标，
+      # 由次个工作日 09:07 白天班次补发；即使 data/ 未变化也会执行检查，无待发变灯时 0 提交、不重部署 Pages）。
+      # 日常班次发送失败只告警不阻塞；手动勾选“发送测试消息”失败时让作业直接变红。
       - name: Notify Feishu on light changes
-        if: steps.check_changes.outputs.should_deploy == 'true'
         continue-on-error: ${{ github.event_name != 'workflow_dispatch' || inputs.notify_test != true }}
         env:
           FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
@@ -85,18 +86,22 @@ jobs:
           python -u scripts/notify_feishu.py $EXTRA
 
       - name: Commit updated data & dashboard
-        if: steps.check_changes.outputs.should_deploy == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add data/ public/ state/
           if ! git diff --cached --quiet; then
             DATE_STR=$(TZ=Asia/Shanghai date "+%Y-%m-%d %H:%M")
-            git commit -m "chore(data): daily signal update (${DATE_STR} CST)"
+            if [ "${{ steps.check_changes.outputs.should_deploy }}" = "true" ]; then
+              MSG="chore(data): daily signal update (${DATE_STR} CST)"
+            else
+              MSG="chore(notify): sync feishu cursor (${DATE_STR} CST)"
+            fi
+            git commit -m "$MSG"
             git pull --rebase origin main
             git push origin main
           else
-            echo "No data or dashboard changes to commit."
+            echo "No data, dashboard, or notify state changes to commit."
           fi
 
       - name: Setup GitHub Pages
